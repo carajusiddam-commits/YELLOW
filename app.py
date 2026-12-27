@@ -865,12 +865,14 @@ def run_strike(
     fixed_setup: YellowSetup | None = None,
 ) -> list[Trade]:
     """
-    Runs the Pine Yellow Candle strategy on ONE fixed strike for the entire day:
-    - Uses `fixed_setup` (the Yellow Candle, e.g., 09:23 on the chart).
-    - Counts how many candles touch the Yellow Candle entry level during the day.
-    - Triggers entries when price breaks above `entry` (`bar.high > entry_price`).
-    - Evaluates targets `2R` through `10R` (`T1` through `T9`, where `T9` = `10R` = `entry + 10 * risk_pts`)
-      and `SL` (`bar.low < sl_price`).
+    Runs the Yellow Candle strategy on ONE fixed strike for the day:
+    - Uses the first valid Yellow Candle (one-sided wick or wickless, range % <= max_yellow_range_pct,
+      entry inside [price_min, price_max]).
+    - Counts how many candles touch the Yellow Candle entry level.
+    - Triggers an entry when a candle breaks above `entry` (`bar.high > entry_price`).
+    - After a trade closes, enforces a bar gap (`cooldown_candles`) and requires price to dip below
+      `entry_price` (`bar.low < entry_price`) before re-arming for the next breakout entry.
+    - Tracks `2R` (`T1`) through `10R` (`T9`) and `SL` (`bar.low < sl_price`).
     """
     if not candles:
         return []
@@ -894,66 +896,65 @@ def run_strike(
         mintick=rules.mintick,
     )
 
-    touches_count = 0
-    for bar in candles[yc_idx + 1:]:
-        if unfinished_from is not None and bar.time >= unfinished_from:
-            continue
-        if bar.low <= entry_price + EPS and bar.high >= entry_price - EPS:
-            touches_count += 1
+    eval_bars = [
+        b for b in candles[yc_idx + 1:]
+        if unfinished_from is None or b.time < unfinished_from
+    ]
+
+    touches_count = sum(
+        1 for b in eval_bars
+        if b.low <= entry_price + EPS and b.high >= entry_price - EPS
+    )
 
     trades: list[Trade] = []
     trade_open = False
     armed = True
-    cur_max_r = 0
+    bars_since_exit = 999999
     current_trade: Trade | None = None
 
-    for bar in candles[yc_idx + 1:]:
-        if unfinished_from is not None and bar.time >= unfinished_from:
-            continue
+    for bar in eval_bars:
+        if not trade_open:
+            bars_since_exit += 1
+            if not armed and bars_since_exit >= max(1, int(rules.cooldown_candles)) and bar.low < entry_price - EPS:
+                armed = True
 
-        green_ok = (not rules.require_green) or (bar.close > bar.open + EPS)
-
-        if not trade_open and armed and green_ok and bar.high > entry_price + EPS:
-            trade_open = True
-            armed = False
-            cur_max_r = 0
-            current_trade = Trade(
-                strike=strike,
-                side=side,
-                mode=yc.wick_side,
-                yellow_time=yc.candle_time,
-                entry_time=bar.time,
-                entry=entry_price,
-                stop=sl_price,
-                target=t1_price,
-                lots=lots,
-                qty=qty,
-                entry_no=len(trades) + 1,
-                level_touches_in_day=max(1, touches_count),
-                actual_sl_risk=actual_sl_risk,
-                purchase_value=purchase_value,
-                max_high=round(bar.high, 2),
-                status="OPEN",
-                pnl=round((bar.close - entry_price) * qty, 2),
-            )
-            trades.append(current_trade)
+            green_ok = (not rules.require_green) or (bar.close > bar.open + EPS)
+            if armed and green_ok and bar.high > entry_price + EPS:
+                trade_open = True
+                armed = False
+                current_trade = Trade(
+                    strike=strike,
+                    side=side,
+                    mode=yc.wick_side,
+                    yellow_time=yc.candle_time,
+                    entry_time=bar.time,
+                    entry=entry_price,
+                    stop=sl_price,
+                    target=t1_price,
+                    lots=lots,
+                    qty=qty,
+                    entry_no=len(trades) + 1,
+                    level_touches_in_day=max(1, touches_count),
+                    actual_sl_risk=actual_sl_risk,
+                    purchase_value=purchase_value,
+                    max_high=round(bar.high, 2),
+                    status="OPEN",
+                    pnl=round((bar.close - entry_price) * qty, 2),
+                )
+                trades.append(current_trade)
 
         if trade_open and current_trade is not None:
             if bar.high > current_trade.max_high:
                 current_trade.max_high = round(bar.high, 2)
 
-            # Check R targets from 2R (T1) up to 10R (T9)
             for r_mult in range(2, 11):
                 tgt_lvl = entry_price + r_mult * risk_pts
-                if bar.high >= tgt_lvl - EPS:
-                    if r_mult > cur_max_r:
-                        cur_max_r = r_mult
-                    if r_mult > current_trade.highest_hit_r:
-                        current_trade.highest_hit_r = r_mult
-                        current_trade.target = round(tgt_lvl, 2)
-                        current_trade.highest_r_label = f"T{r_mult - 1} ({r_mult}R)"
-                        if r_mult == 10:
-                            current_trade.status = "TARGET HIT"
+                if bar.high >= tgt_lvl - EPS and r_mult > current_trade.highest_hit_r:
+                    current_trade.highest_hit_r = r_mult
+                    current_trade.target = round(tgt_lvl, 2)
+                    current_trade.highest_r_label = f"T{r_mult - 1} ({r_mult}R)"
+                    if r_mult == 10:
+                        current_trade.status = "TARGET HIT"
 
             if bar.low < sl_price - EPS:
                 current_trade.exit_time = bar.time
@@ -967,8 +968,8 @@ def run_strike(
                     current_trade.status = "SL HIT"
                     current_trade.pnl = round(-actual_sl_risk, 2)
                 trade_open = False
-                cur_max_r = 0
                 armed = False
+                bars_since_exit = 0
                 current_trade = None
             else:
                 if current_trade.highest_hit_r >= 2:
@@ -977,11 +978,9 @@ def run_strike(
                     current_trade.pnl = booked_prof
                 else:
                     current_trade.pnl = round((bar.close - entry_price) * qty, 2)
-        elif not trade_open and not armed and bar.low < entry_price - EPS:
-            armed = True
 
-    if trade_open and current_trade is not None and candles:
-        last_bar = candles[-1]
+    if trade_open and current_trade is not None and eval_bars:
+        last_bar = eval_bars[-1]
         current_trade.exit_time = last_bar.time
         current_trade.exit_price = round(last_bar.close, 2)
         if current_trade.highest_hit_r >= 2:
@@ -991,7 +990,11 @@ def run_strike(
             current_trade.status = "TARGET HIT"
         else:
             current_trade.pnl = round((last_bar.close - entry_price) * qty, 2)
-            current_trade.status = "OPEN AT EOD" if (last_bar.time.hour >= 15 and last_bar.time.minute >= 25) else "OPEN"
+            current_trade.status = (
+                "OPEN AT EOD"
+                if (last_bar.time.hour >= 15 and last_bar.time.minute >= 25)
+                else "OPEN"
+            )
 
     total_entries = len(trades)
     for t in trades:
@@ -1848,7 +1851,7 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.55"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v3.0.5 &nbsp;|&nbsp; Yellow Candle Terminal</div>
+        <div class="lq-sb-ver">v3.0.6 &nbsp;|&nbsp; Yellow Candle Terminal</div>
         """,
         unsafe_allow_html=True,
     )
