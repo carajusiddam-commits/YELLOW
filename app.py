@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
 from html import escape
@@ -637,7 +637,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. YELLOW CANDLE STRATEGY ENGINE (1st Yellow Candle + 1 CE & 1 PE + Max Booked Profit)
+# 1. YELLOW CANDLE STRATEGY ENGINE (1st Yellow Candle + 1 CE & 1 PE + Strict Target/SL)
 # =============================================================================
 EPS = 1e-9
 
@@ -712,24 +712,30 @@ class Trade:
 
     @property
     def booked_label(self) -> str:
-        if self.status in ("TARGET HIT", "TRAIL LOCK HIT") or self.max_booked_profit > EPS:
+        # Strict check: Target is booked only when target level was reached or profit was actually booked
+        if self.status == "TARGET HIT" or (self.max_high >= self.target - EPS and self.max_booked_profit > EPS):
             return "TARGET BOOKED"
-        if self.status in ("SL HIT", "FAST SL HIT"):
+        if self.status in ("SL HIT", "FAST SL HIT", "TRAIL LOCK HIT") or self.pnl < -EPS:
             return "SL HIT"
         return "OPEN"
+
+    @property
+    def booked_profit_amount(self) -> float:
+        # Only report booked profit when Target / peak target move actually happened
+        if self.booked_label == "TARGET BOOKED":
+            return round(max(0.0, self.max_booked_profit), 2)
+        return 0.0
 
     @property
     def exit_level_str(self) -> str:
         if self.exit_price is not None and self.exit_price > 0:
             return f"₹{self.exit_price:,.2f}"
-        if self.max_high > self.entry:
-            return f"Peak ₹{self.max_high:,.2f} / SL ₹{self.stop:,.2f}"
-        return f"SL ₹{self.stop:,.2f}"
+        return "-"
 
     def full_entry_row(self, live_ltp: float | None = None) -> dict:
         display_pnl = self.pnl
         if self.status == "OPEN" and live_ltp is not None and live_ltp > 0:
-            display_pnl = (live_ltp - self.entry) * self.qty
+            display_pnl = round((live_ltp - self.entry) * self.qty, 2)
         return {
             "Side": self.side,
             "Strike": self.strike,
@@ -742,7 +748,7 @@ class Trade:
             "SL Risk": round(self.actual_sl_risk, 2),
             "Buy Val": round(self.purchase_value, 2),
             "Booked / SL": self.booked_label,
-            "Booked Profit": round(self.max_booked_profit, 2),
+            "Booked Profit": self.booked_profit_amount,
             "P&L": round(display_pnl, 2),
         }
 
@@ -821,9 +827,8 @@ def _update_peak_booking(tr: Trade, bar_high: float, risk_pts: float):
     if bar_high > tr.max_high:
         tr.max_high = round(bar_high, 2)
     gain_pts = max(0.0, tr.max_high - tr.entry)
-    booked_prof = round(gain_pts * tr.qty, 2)
-    if booked_prof > tr.max_booked_profit:
-        tr.max_booked_profit = booked_prof
+    if tr.max_high >= tr.target - EPS:
+        tr.max_booked_profit = round(gain_pts * tr.qty, 2)
     step = max(0.05, risk_pts)
     r_mult = int(gain_pts // step)
     if r_mult >= 2:
@@ -912,58 +917,37 @@ def run_strike(
     )
     _update_peak_booking(tr, entry_bar.high, risk_pts)
 
+    active_sl = sl_price
     for j in range(entry_idx + 1, len(candles)):
         c = candles[j]
         _update_peak_booking(tr, c.high, risk_pts)
-        peak_profit = tr.max_booked_profit
+
+        if c.low < active_sl - EPS:
+            tr.exit_time = c.time
+            tr.exit_price = round(active_sl, 2)
+            tr.pnl = round((tr.exit_price - tr.entry) * tr.qty, 2)
+            tr.status = "TARGET HIT" if tr.pnl > EPS else "SL HIT"
+            return [tr]
 
         if rules.use_trailing_profit_lock and tr.qty > 0:
             unrealized_high_pnl = (c.high - tr.entry) * tr.qty
             if unrealized_high_pnl >= rules.trail_trigger_profit - EPS:
-                locked_sl = tr.entry + (rules.trail_lock_profit / tr.qty)
-                if locked_sl > tr.stop + EPS:
-                    tr.stop = round(locked_sl, 2)
+                locked_sl = round(tr.entry + (rules.trail_lock_profit / tr.qty), 2)
+                if locked_sl > active_sl + EPS:
+                    active_sl = locked_sl
                     tr.trail_locked = True
-
-        effective_sl = tr.stop
-        fast_sl_triggered = False
-        if (
-            not tr.trail_locked
-            and rules.use_touch_fall_fast_sl
-            and tr.qty > 0
-            and peak_profit < rules.fast_sl_profit_gate - EPS
-        ):
-            fast_sl_price = min(
-                tr.entry - rules.mintick,
-                max(tr.stop, tr.entry - (rules.fast_sl_max_loss / tr.qty)),
-            )
-            if fast_sl_price > effective_sl + EPS:
-                effective_sl = round(fast_sl_price, 2)
-                fast_sl_triggered = True
-
-        if c.low < effective_sl - EPS:
-            tr.exit_time = c.time
-            if tr.trail_locked:
-                tr.status = "TRAIL LOCK HIT"
-                tr.exit_price = tr.stop
-                tr.pnl = round((tr.stop - tr.entry) * tr.qty, 2)
-            elif fast_sl_triggered:
-                tr.stop = effective_sl
-                tr.exit_price = effective_sl
-                tr.status = "FAST SL HIT"
-                tr.pnl = round((effective_sl - tr.entry) * tr.qty, 2)
-            else:
-                tr.exit_price = tr.stop
-                tr.status = "SL HIT"
-                tr.pnl = round((tr.stop - tr.entry) * tr.qty, 2)
-            return [tr]
 
     last_bar = candles[-1]
     _update_peak_booking(tr, last_bar.high, risk_pts)
-    tr.status = "OPEN AT EOD" if (last_bar.time.hour >= 15 and last_bar.time.minute >= 25) else "OPEN"
     tr.exit_time = last_bar.time
     tr.exit_price = round(last_bar.close, 2)
     tr.pnl = round((last_bar.close - tr.entry) * tr.qty, 2)
+    if tr.max_high >= tr.target - EPS and tr.pnl > EPS:
+        tr.status = "TARGET HIT"
+    elif tr.pnl < -EPS:
+        tr.status = "SL HIT"
+    else:
+        tr.status = "OPEN AT EOD" if (last_bar.time.hour >= 15 and last_bar.time.minute >= 25) else "OPEN"
     return [tr]
 
 
@@ -1748,7 +1732,7 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.55"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v3.0.0 &nbsp;|&nbsp; Yellow Candle Terminal</div>
+        <div class="lq-sb-ver">v3.0.1 &nbsp;|&nbsp; Yellow Candle Terminal</div>
         """,
         unsafe_allow_html=True,
     )
