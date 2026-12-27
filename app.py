@@ -892,6 +892,7 @@ def run_strike(
     current_trade: Trade | None = None
 
     for bar in eval_bars:
+        entered_on_this_bar = False
         if not trade_open:
             bars_since_exit += 1
             if not armed and bars_since_exit >= max(1, int(rules.cooldown_candles)) and bar.low < entry_price - EPS:
@@ -900,6 +901,7 @@ def run_strike(
             green_ok = (not rules.require_green) or (bar.close > bar.open + EPS)
             if armed and green_ok and bar.high > entry_price + EPS:
                 trade_open = True
+                entered_on_this_bar = True
                 armed = False
                 current_trade = Trade(
                     strike=strike,
@@ -922,7 +924,7 @@ def run_strike(
                 )
                 trades.append(current_trade)
 
-        if trade_open and current_trade is not None:
+        if trade_open and current_trade is not None and not entered_on_this_bar:
             if bar.high > current_trade.max_high:
                 current_trade.max_high = round(bar.high, 2)
 
@@ -1854,7 +1856,7 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.55"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v3.0.7 &nbsp;|&nbsp; Yellow Candle Terminal</div>
+        <div class="lq-sb-ver">v3.0.8 &nbsp;|&nbsp; Yellow Candle Terminal</div>
         """,
         unsafe_allow_html=True,
     )
