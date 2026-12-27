@@ -44,8 +44,9 @@ MAX_CE_PER_DAY = 20
 MAX_PE_PER_DAY = 20
 MAX_TRADES_PER_DAY = 40
 DEFAULT_MAX_ENTRY_AMOUNT = 50000.0
-DEFAULT_TARGET_AMOUNT = 10000.0
-DEFAULT_MAX_PROFIT_AMOUNT = 10000.0
+DEFAULT_TARGET_AMOUNT = 15000.0
+DEFAULT_MAX_PROFIT_AMOUNT = 15000.0
+DEFAULT_MAX_DAILY_LOSS = 5000.0
 DEFAULT_TRAIL_TRIGGER_PROFIT = 5000.0
 DEFAULT_TRAIL_LOCK_PROFIT = 3500.0
 DEFAULT_FAST_SL_PROFIT_GATE = 1000.0
@@ -112,10 +113,10 @@ HERO_HTML = """
 <div class="lq-hero">
   <div class="badge">🟡 YELLOW CANDLE • INSTITUTIONAL ALGO SUITE</div>
   <div class="headline">TRADE SMARTER.<span>TRADE WITH DISCIPLINE.</span></div>
-  <div class="tagline">Daily CE &amp; PE Fixed Strikes (₹125–₹150). Risk-Sized Lots &amp; Fixed ₹10k Target.</div>
+  <div class="tagline">Daily CE &amp; PE Fixed Strikes (₹125–₹150). Risk-Sized Lots &amp; Fixed ₹15k Target.</div>
   <div class="chips">
     <div class="signal"><span class="bull">▲ DAILY CE + PE</span> • Range ₹125–₹150</div>
-    <div class="signal"><span class="bear">▼ RISK LOT SIZING</span> • Target ₹10,000 Fixed</div>
+    <div class="signal"><span class="bear">▼ RISK LOT SIZING</span> • Target ₹15,000 Fixed</div>
   </div>
   <div class="principles">
     <div class="principle"><small>PRINCIPLE 01</small><b>Trade Less.</b></div>
@@ -644,7 +645,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Fixed Entry/SL/Target by Default)
+# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Fixed ₹15,000 Target + Daily Loss Cap)
 # =============================================================================
 EPS = 1e-9
 
@@ -664,6 +665,7 @@ class Rules:
     max_entry_amount: float = DEFAULT_MAX_ENTRY_AMOUNT
     target_amount: float = DEFAULT_TARGET_AMOUNT
     max_profit_amount: float = DEFAULT_MAX_PROFIT_AMOUNT
+    max_daily_loss: float = DEFAULT_MAX_DAILY_LOSS
     price_min: float = 125.0
     price_max: float = 150.0
     max_yellow_range_pct: float = 10.0
@@ -1046,6 +1048,23 @@ def run_strike(
     return trades
 
 
+def _apply_daily_loss_guardrail(trades: list[Trade], max_daily_loss: float) -> list[Trade]:
+    if max_daily_loss <= 0:
+        return trades
+    loss_limit = -abs(float(max_daily_loss))
+    running_pnl = 0.0
+    filtered: list[Trade] = []
+    for t in trades:
+        if t.entry_no <= 0:
+            filtered.append(t)
+            continue
+        if running_pnl <= loss_limit + EPS:
+            continue
+        filtered.append(t)
+        running_pnl += float(t.pnl or 0.0)
+    return filtered
+
+
 def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
     best_ce: list[Trade] = []
     best_ce_key: tuple | None = None
@@ -1130,7 +1149,8 @@ def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
 
     chosen_ce = best_ce if best_ce else fallback_ce
     chosen_pe = best_pe if best_pe else fallback_pe
-    return chosen_ce + chosen_pe
+    combined = _apply_daily_loss_guardrail(chosen_ce + chosen_pe, float(getattr(rules, "max_daily_loss", DEFAULT_MAX_DAILY_LOSS)))
+    return combined
 
 
 # =============================================================================
@@ -1890,6 +1910,7 @@ with st.sidebar:
         max_trades_per_day = st.number_input("Max Total Entries / Day", min_value=1, max_value=100, value=MAX_TRADES_PER_DAY, step=1)
         cooldown_candles = st.number_input("Cooling Period (bars) After Exit", min_value=0, max_value=30, value=5)
         risk_per_trade = st.number_input("Risk Budget Per Trade (₹)", value=2500, step=500)
+        max_daily_loss = st.number_input("Max Daily Loss Cap (₹)", min_value=0.0, value=DEFAULT_MAX_DAILY_LOSS, step=500.0)
         max_entry_amount = st.number_input("Max Entry Value Per Trade (₹)", min_value=500.0, value=DEFAULT_MAX_ENTRY_AMOUNT, step=1000.0)
         target_amount = st.number_input("Fixed Target Profit (₹)", min_value=500.0, value=DEFAULT_TARGET_AMOUNT, step=500.0)
         max_profit_amount = st.number_input("Max Profit Cap (₹)", min_value=500.0, value=DEFAULT_MAX_PROFIT_AMOUNT, step=500.0)
@@ -1939,13 +1960,14 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.55"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v3.1.0 &nbsp;|&nbsp; Yellow Candle Terminal</div>
+        <div class="lq-sb-ver">v3.2.0 &nbsp;|&nbsp; Yellow Candle Terminal</div>
         """,
         unsafe_allow_html=True,
     )
 
 rule_values = dict(
     risk_per_trade=float(risk_per_trade),
+    max_daily_loss=float(max_daily_loss),
     max_entry_amount=float(max_entry_amount),
     target_amount=float(target_amount),
     max_profit_amount=float(max_profit_amount),
@@ -2005,7 +2027,7 @@ st.markdown(
     <div class="lq-header">
         <div>
             <p class="lq-title">YELLOW CANDLE SCANNER 🟡</p>
-            <p class="lq-subtitle">DAILY CE + PE FIXED STRIKES • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • RISK ₹{risk_per_trade:,.0f} • MAX PROFIT ₹{max_profit_amount:,.0f}</p>
+            <p class="lq-subtitle">DAILY CE + PE FIXED STRIKES • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • RISK ₹{risk_per_trade:,.0f} • TARGET ₹{target_amount:,.0f} • MAX PROFIT ₹{max_profit_amount:,.0f}</p>
         </div>
         <div class="lq-badges-row">
             <span class="lq-pill {mode_color}">{mode_label}</span>
