@@ -644,7 +644,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Fixed Lot Sizing & Profit/SL Math)
+# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Fixed Entry/SL/Target by Default)
 # =============================================================================
 EPS = 1e-9
 
@@ -674,7 +674,7 @@ class Rules:
     max_ce_per_day: int = MAX_CE_PER_DAY
     max_pe_per_day: int = MAX_PE_PER_DAY
     max_trades_per_day: int = MAX_TRADES_PER_DAY
-    use_trailing_profit_lock: bool = True
+    use_trailing_profit_lock: bool = False
     trail_trigger_profit: float = DEFAULT_TRAIL_TRIGGER_PROFIT
     trail_lock_profit: float = DEFAULT_TRAIL_LOCK_PROFIT
     use_touch_fall_fast_sl: bool = True
@@ -841,11 +841,6 @@ def compute_pine_yc_sizing(
     target_amount: float = DEFAULT_TARGET_AMOUNT,
     mintick: float = 0.05,
 ) -> tuple[int, int, float, float, float]:
-    """
-    Calculates Lots and Qty from Risk Budget / (SL Points * Lot Size),
-    then applies Max Entry Value cap only if set (> 0) and exceeded.
-    Returns: (lots, qty, actual_sl_risk, purchase_value, fixed_target_price)
-    """
     unit = max(1, int(lot_size))
     risk_pts = max(mintick, round(entry_price - sl_price, 2))
     risk_per_lot = max(EPS, risk_pts * unit)
@@ -919,6 +914,7 @@ def run_strike(
     )
 
     fixed_target_amt = round(min(effective_target_amt, (fixed_target_price - entry_price) * qty), 2)
+    trail_enabled = bool(getattr(rules, "use_trailing_profit_lock", False))
     trail_trigger_amt = float(getattr(rules, "trail_trigger_profit", DEFAULT_TRAIL_TRIGGER_PROFIT))
     trail_lock_amt = min(max_profit_cap, float(getattr(rules, "trail_lock_profit", DEFAULT_TRAIL_LOCK_PROFIT)))
     trail_sl_price = round(entry_price + (trail_lock_amt / max(1, qty)), 2)
@@ -980,7 +976,7 @@ def run_strike(
                 current_trade.max_high = round(bar.high, 2)
 
             bar_peak_profit = (bar.high - entry_price) * qty
-            if rules.use_trailing_profit_lock and (not current_trade.trail_locked) and bar_peak_profit >= trail_trigger_amt - EPS:
+            if trail_enabled and (not current_trade.trail_locked) and bar_peak_profit >= trail_trigger_amt - EPS:
                 current_trade.trail_locked = True
                 active_sl = trail_sl_price
                 current_trade.stop = active_sl
@@ -1005,7 +1001,7 @@ def run_strike(
             elif bar.low <= active_sl + EPS:
                 current_trade.exit_time = bar.time
                 current_trade.exit_price = round(active_sl, 2)
-                if current_trade.trail_locked:
+                if trail_enabled and current_trade.trail_locked:
                     locked_prof = _cap_profit_val(trail_lock_amt, max_profit_cap)
                     current_trade.max_booked_profit = _cap_profit_val(max(current_trade.max_booked_profit, locked_prof), max_profit_cap)
                     current_trade.pnl = locked_prof
@@ -1020,7 +1016,7 @@ def run_strike(
             else:
                 raw_pnl = (bar.close - entry_price) * qty
                 capped_pnl = _cap_profit_val(min(fixed_target_amt, raw_pnl), max_profit_cap)
-                if current_trade.trail_locked:
+                if trail_enabled and current_trade.trail_locked:
                     current_trade.pnl = _cap_profit_val(max(trail_lock_amt, capped_pnl), max_profit_cap)
                 else:
                     current_trade.pnl = capped_pnl
@@ -1031,7 +1027,7 @@ def run_strike(
         current_trade.exit_price = round(last_bar.close, 2)
         raw_pnl = (last_bar.close - entry_price) * qty
         capped_pnl = _cap_profit_val(min(fixed_target_amt, raw_pnl), max_profit_cap)
-        if current_trade.trail_locked:
+        if trail_enabled and current_trade.trail_locked:
             locked_prof = _cap_profit_val(max(trail_lock_amt, capped_pnl), max_profit_cap)
             current_trade.max_booked_profit = _cap_profit_val(max(current_trade.max_booked_profit, trail_lock_amt), max_profit_cap)
             current_trade.pnl = locked_prof
@@ -1860,6 +1856,13 @@ with st.sidebar:
     if run_scanner_clicked:
         on_scan_param_change()
 
+    st.markdown('<div class="lq-sb-sec"><span>Trailing Option</span></div>', unsafe_allow_html=True)
+    use_trailing_profit_lock = st.checkbox(
+        "Enable Trailing Profit Lock (OFF = Fixed Entry/SL/Target)",
+        value=False,
+        key="use_trailing_profit_lock",
+    )
+
     with st.expander("🎯 Price Range & TrueIP Proxy", expanded=(nav_choice == "Scanner & Proxy")):
         price_min = st.number_input("Min option price (₹)", value=125, step=5)
         price_max = st.number_input("Max option price (₹)", value=150, step=5)
@@ -1893,9 +1896,20 @@ with st.sidebar:
         use_touch_fall_fast_sl = st.checkbox("Touch & Fall-Down Fast SL", value=True)
         fast_sl_profit_gate = st.number_input("Fast SL Profit Gate (₹)", min_value=100.0, value=DEFAULT_FAST_SL_PROFIT_GATE, step=250.0)
         fast_sl_max_loss = st.number_input("Fast SL Loss Cap (₹)", min_value=100.0, value=DEFAULT_FAST_SL_MAX_LOSS, step=250.0)
-        use_trailing_profit_lock = st.checkbox("Trailing Profit Lock", value=True)
-        trail_trigger_profit = st.number_input("Trail Trigger Profit (₹)", min_value=100.0, value=DEFAULT_TRAIL_TRIGGER_PROFIT, step=500.0)
-        trail_lock_profit = st.number_input("Locked Profit Floor (₹)", min_value=0.0, value=DEFAULT_TRAIL_LOCK_PROFIT, step=250.0)
+        trail_trigger_profit = st.number_input(
+            "Trail Trigger Profit (₹)",
+            min_value=100.0,
+            value=DEFAULT_TRAIL_TRIGGER_PROFIT,
+            step=500.0,
+            disabled=not use_trailing_profit_lock,
+        )
+        trail_lock_profit = st.number_input(
+            "Locked Profit Floor (₹)",
+            min_value=0.0,
+            value=DEFAULT_TRAIL_LOCK_PROFIT,
+            step=250.0,
+            disabled=not use_trailing_profit_lock,
+        )
         max_sl_pts_100_to_200 = st.number_input("Max SL Pts (Entry 100-200)", min_value=0.5, value=15.0, step=0.5)
         max_sl_pts_200_to_400 = st.number_input("Max SL Pts (Entry 200-400)", min_value=0.5, value=20.0, step=0.5)
         skip_entry_above_400 = st.checkbox("Auto-Skip Entry Above 400", value=True)
