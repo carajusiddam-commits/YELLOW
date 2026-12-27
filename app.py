@@ -611,22 +611,20 @@ st.markdown(
     .mode-card.paper-active { border-color: #7DD3FC; background: #F0F9FF; }
     .mode-card.real-active  { border-color: #6EE7B7; background: #ECFDF5; }
 
-    .val-green { color: #047857; } .val-red { color: #B91C1C; }
-
     .lq-log-shell { background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: 16px; padding: 16px 18px;
         box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04); margin-bottom: 14px; }
     .lq-log-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
     .lq-log-title { font-size: 1.0rem; font-weight: 800; letter-spacing: 0.03em; color: #0F172A; text-transform: uppercase; }
     .lq-log-meta { font-size: 0.74rem; color: #475569; font-family: 'JetBrains Mono', monospace; }
     .lq-table-wrap { overflow-x: auto; border-radius: 12px; border: 1px solid #CBD5E1; background: #FFFFFF; margin-bottom: 8px; }
-    table.lq-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; font-family: 'JetBrains Mono', monospace; }
+    table.lq-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; font-family: 'JetBrains Mono', monospace; }
     table.lq-table thead tr { background: linear-gradient(90deg, #1E3A8A 0%, #2563EB 100%); }
-    table.lq-table th { padding: 11px 13px; text-align: left; color: #FFFFFF; font-family: 'Inter', sans-serif; font-size: 0.74rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
-    table.lq-table td { padding: 11px 13px; border-bottom: 1px solid #E2E8F0; color: #0F172A; white-space: nowrap; }
+    table.lq-table th { padding: 10px 12px; text-align: left; color: #FFFFFF; font-family: 'Inter', sans-serif; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
+    table.lq-table td { padding: 10px 12px; border-bottom: 1px solid #E2E8F0; color: #0F172A; white-space: nowrap; }
     table.lq-table tbody tr.row-target { background: #ECFDF5; }
     table.lq-table tbody tr.row-sl { background: #FEF2F2; }
     table.lq-table tbody tr.row-open { background: #FFFBEB; }
-    .chip { display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 0.72rem; font-weight: 800; }
+    .chip { display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 0.71rem; font-weight: 800; }
     .chip-ce { background: #DCFCE7; color: #047857; border: 1px solid #86EFAC; }
     .chip-pe { background: #FEE2E2; color: #B91C1C; border: 1px solid #FCA5A5; }
     .chip-target { background: #DCFCE7; color: #047857; border: 1px solid #6EE7B7; }
@@ -639,7 +637,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. YELLOW CANDLE STRATEGY ENGINE (1st Yellow Candle Only + 1 CE & 1 PE Strike/Day)
+# 1. YELLOW CANDLE STRATEGY ENGINE (1st Yellow Candle + 1 CE & 1 PE + Max Booked Profit)
 # =============================================================================
 EPS = 1e-9
 
@@ -703,48 +701,49 @@ class Trade:
     qty: int
     actual_sl_risk: float = 0.0
     purchase_value: float = 0.0
-    tags: str = "1ST YELLOW CANDLE"
     status: str = "OPEN"
     exit_price: float | None = None
     exit_time: datetime | None = None
+    max_high: float = 0.0
+    max_booked_profit: float = 0.0
+    highest_r_label: str = "-"
     pnl: float = 0.0
     trail_locked: bool = False
-    highest_target: str = "NONE"
 
     @property
     def booked_label(self) -> str:
-        if self.status in ("TARGET HIT", "TRAIL LOCK HIT"):
+        if self.status in ("TARGET HIT", "TRAIL LOCK HIT") or self.max_booked_profit > EPS:
             return "TARGET BOOKED"
         if self.status in ("SL HIT", "FAST SL HIT"):
             return "SL HIT"
         return "OPEN"
 
     @property
-    def exit_level(self) -> float | None:
-        if self.status in ("TARGET HIT", "TRAIL LOCK HIT"):
-            return round(self.exit_price if self.exit_price is not None else self.target, 2)
-        if self.status in ("SL HIT", "FAST SL HIT"):
-            return round(self.exit_price if self.exit_price is not None else self.stop, 2)
-        return None
+    def exit_level_str(self) -> str:
+        if self.exit_price is not None and self.exit_price > 0:
+            return f"₹{self.exit_price:,.2f}"
+        if self.max_high > self.entry:
+            return f"Peak ₹{self.max_high:,.2f} / SL ₹{self.stop:,.2f}"
+        return f"SL ₹{self.stop:,.2f}"
 
-    def simple_row(self, live_ltp: float | None = None) -> dict:
+    def full_entry_row(self, live_ltp: float | None = None) -> dict:
         display_pnl = self.pnl
         if self.status == "OPEN" and live_ltp is not None and live_ltp > 0:
             display_pnl = (live_ltp - self.entry) * self.qty
-        ex_lvl = self.exit_level
-        if ex_lvl is not None:
-            exit_str = f"₹{ex_lvl:,.2f}"
-        elif live_ltp is not None and live_ltp > 0:
-            exit_str = f"LTP ₹{live_ltp:,.2f}"
-        else:
-            exit_str = f"Tgt ₹{self.target:,.2f} / SL ₹{self.stop:,.2f}"
         return {
             "Side": self.side,
             "Strike": self.strike,
-            "Entry Level": f"₹{self.entry:,.2f}",
-            "Exit / Target / SL Level": exit_str,
-            "Result": self.booked_label,
-            "P&L (₹)": round(display_pnl, 2),
+            "Entry": round(self.entry, 2),
+            "SL": round(self.stop, 2),
+            "Target": round(self.target, 2),
+            "Exit": self.exit_level_str,
+            "Lots": self.lots,
+            "Qty": self.qty,
+            "SL Risk": round(self.actual_sl_risk, 2),
+            "Buy Val": round(self.purchase_value, 2),
+            "Booked / SL": self.booked_label,
+            "Booked Profit": round(self.max_booked_profit, 2),
+            "P&L": round(display_pnl, 2),
         }
 
 
@@ -816,6 +815,19 @@ def compute_chart_sizing(
     purchase_value = round(entry_price * qty, 2)
     default_target = round(entry_price + 2 * sl_pts, 2)
     return lots, qty, actual_sl_risk, purchase_value, default_target
+
+
+def _update_peak_booking(tr: Trade, bar_high: float, risk_pts: float):
+    if bar_high > tr.max_high:
+        tr.max_high = round(bar_high, 2)
+    gain_pts = max(0.0, tr.max_high - tr.entry)
+    booked_prof = round(gain_pts * tr.qty, 2)
+    if booked_prof > tr.max_booked_profit:
+        tr.max_booked_profit = booked_prof
+    step = max(0.05, risk_pts)
+    r_mult = int(gain_pts // step)
+    if r_mult >= 2:
+        tr.highest_r_label = f"T{min(9, r_mult - 1)} ({min(10, r_mult)}R)"
 
 
 def run_strike(
@@ -894,15 +906,16 @@ def run_strike(
         qty=qty,
         actual_sl_risk=actual_sl_risk,
         purchase_value=purchase_value,
+        max_high=round(entry_bar.high, 2),
         status="OPEN",
         pnl=round((entry_bar.close - entry_price) * qty, 2),
     )
+    _update_peak_booking(tr, entry_bar.high, risk_pts)
 
-    peak_high = entry_bar.high
     for j in range(entry_idx + 1, len(candles)):
         c = candles[j]
-        peak_high = max(peak_high, c.high)
-        peak_profit = max(0.0, (peak_high - tr.entry) * tr.qty)
+        _update_peak_booking(tr, c.high, risk_pts)
+        peak_profit = tr.max_booked_profit
 
         if rules.use_trailing_profit_lock and tr.qty > 0:
             unrealized_high_pnl = (c.high - tr.entry) * tr.qty
@@ -929,6 +942,7 @@ def run_strike(
                 fast_sl_triggered = True
 
         if c.low < effective_sl - EPS:
+            tr.exit_time = c.time
             if tr.trail_locked:
                 tr.status = "TRAIL LOCK HIT"
                 tr.exit_price = tr.stop
@@ -942,19 +956,13 @@ def run_strike(
                 tr.exit_price = tr.stop
                 tr.status = "SL HIT"
                 tr.pnl = round((tr.stop - tr.entry) * tr.qty, 2)
-            tr.exit_time = c.time
-            return [tr]
-
-        if c.high >= tr.target - EPS:
-            tr.status = "TARGET HIT"
-            tr.exit_price = tr.target
-            tr.pnl = round((tr.target - tr.entry) * tr.qty, 2)
-            tr.exit_time = c.time
             return [tr]
 
     last_bar = candles[-1]
+    _update_peak_booking(tr, last_bar.high, risk_pts)
     tr.status = "OPEN AT EOD" if (last_bar.time.hour >= 15 and last_bar.time.minute >= 25) else "OPEN"
     tr.exit_time = last_bar.time
+    tr.exit_price = round(last_bar.close, 2)
     tr.pnl = round((last_bar.close - tr.entry) * tr.qty, 2)
     return [tr]
 
@@ -1532,14 +1540,15 @@ def on_real_toggle():
 
 
 # =============================================================================
-# 4. MINIMAL SCANNER TABLE (CE/PE Strike, Entry Level, Exit Level, Booked / SL Hit)
+# 4. FULL ENTRY DETAILS SCANNER TABLE
 # =============================================================================
-def render_minimal_scanner_html(df: pd.DataFrame):
+def render_full_entry_table_html(df: pd.DataFrame):
     rows = []
     for _, r in df.iterrows():
         opt_type = str(r.get("Side", ""))
-        result_txt = str(r.get("Result", "OPEN"))
-        pnl = float(r.get("P&L (₹)", 0))
+        result_txt = str(r.get("Booked / SL", "OPEN"))
+        pnl = float(r.get("P&L", 0))
+        booked_prof = float(r.get("Booked Profit", 0))
         type_cls = "chip-ce" if opt_type == "CE" else "chip-pe"
         if result_txt == "TARGET BOOKED":
             row_cls, res_cls = "row-target", "chip-target"
@@ -1549,19 +1558,28 @@ def render_minimal_scanner_html(df: pd.DataFrame):
             row_cls, res_cls = "row-open", "chip-open"
         pnl_cls = "pnl-pos" if pnl > 0 else ("pnl-neg" if pnl < 0 else "pnl-neu")
         pnl_str = f"+₹{pnl:,.0f}" if pnl > 0 else (f"-₹{abs(pnl):,.0f}" if pnl < 0 else "₹0")
+        booked_str = f"+₹{booked_prof:,.0f}" if booked_prof > 0 else "₹0"
         rows.append(
             f"<tr class='{row_cls}'>"
             f"<td><span class='chip {type_cls}'>{escape(opt_type)}</span></td>"
             f"<td><b>{escape(str(r.get('Strike', '')))}</b></td>"
-            f"<td>{escape(str(r.get('Entry Level', '')))}</td>"
-            f"<td>{escape(str(r.get('Exit / Target / SL Level', '')))}</td>"
+            f"<td><b>₹{float(r.get('Entry', 0)):,.2f}</b></td>"
+            f"<td>₹{float(r.get('SL', 0)):,.2f}</td>"
+            f"<td>₹{float(r.get('Target', 0)):,.2f}</td>"
+            f"<td>{escape(str(r.get('Exit', '-')))}</td>"
+            f"<td>{int(r.get('Lots', 0))}</td>"
+            f"<td><b>{int(r.get('Qty', 0))}</b></td>"
+            f"<td>₹{float(r.get('SL Risk', 0)):,.0f}</td>"
+            f"<td>₹{float(r.get('Buy Val', 0)):,.0f}</td>"
             f"<td><span class='chip {res_cls}'>{escape(result_txt)}</span></td>"
+            f"<td class='pnl-pos'>{booked_str}</td>"
             f"<td class='{pnl_cls}'>{pnl_str}</td>"
             f"</tr>"
         )
     st.markdown(
         "<div class='lq-table-wrap'><table class='lq-table'><thead><tr>"
-        "<th>Side</th><th>Strike</th><th>Entry Level</th><th>Exit / Target / SL Level</th><th>Booked / SL Hit</th><th>P&amp;L</th>"
+        "<th>Side</th><th>Strike</th><th>Entry</th><th>SL</th><th>Target</th><th>Exit</th>"
+        "<th>Lots</th><th>Qty</th><th>SL Risk</th><th>Buy Val</th><th>Booked / SL</th><th>Booked Profit</th><th>P&amp;L</th>"
         "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>",
         unsafe_allow_html=True,
     )
@@ -1794,7 +1812,7 @@ st.markdown(
     <div class="lq-header">
         <div>
             <p class="lq-title">YELLOW CANDLE SCANNER 🟡</p>
-            <p class="lq-subtitle">CE &amp; PE STRIKE • ENTRY &amp; EXIT LEVEL • BOOKED / SL HIT</p>
+            <p class="lq-subtitle">CE &amp; PE STRIKE • FULL ENTRY DETAILS • BOOKED / SL HIT</p>
         </div>
         <div class="lq-badges-row">
             <span class="lq-pill {mode_color}">{mode_label}</span>
@@ -1812,6 +1830,7 @@ st.markdown(
 def render_status_bar():
     now = now_ist()
     total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
+    total_booked_prof = float(st.session_state.get("total_booked_profit", 0.0))
     booked_cnt = int(st.session_state.get("booked_count", 0))
     sl_cnt = int(st.session_state.get("sl_hit_count", 0))
     pnl_pill_cls = "green" if total_pnl >= 0 else "pink"
@@ -1819,6 +1838,7 @@ def render_status_bar():
         f'<div class="lq-subbar">'
         f'<span class="lq-pill blue">🕒 IST: {now:%H:%M:%S}</span>'
         f'<span class="lq-pill green">✓ BOOKED: {booked_cnt}</span>'
+        f'<span class="lq-pill green">💰 BOOKED PROFIT: +₹{total_booked_prof:,.0f}</span>'
         f'<span class="lq-pill red">✕ SL HIT: {sl_cnt}</span>'
         f'<span class="lq-pill {pnl_pill_cls}">📈 P&amp;L: {format_inr_signed(total_pnl)}</span>'
         f'</div>',
@@ -1847,7 +1867,7 @@ if active_mode == "REAL":
 
 
 # =============================================================================
-# 7. CLEAN CE + PE SCANNER VIEW
+# 7. FULL ENTRY DETAILS SCANNER VIEW
 # =============================================================================
 @st.fragment(run_every=refresh_interval())
 def render_scanner():
@@ -1941,15 +1961,17 @@ def render_scanner():
         ltp = live_prices.get(t.strike)
         if ltp is None and t.strike in view and view[t.strike][2]:
             ltp = view[t.strike][2][-1].close
-        rows.append(t.simple_row(live_ltp=ltp))
+        rows.append(t.full_entry_row(live_ltp=ltp))
 
     df_scan = pd.DataFrame(rows)
     booked_cnt = sum(1 for t in day_trades if t.booked_label == "TARGET BOOKED")
     sl_cnt = sum(1 for t in day_trades if t.booked_label == "SL HIT")
-    total_pnl = float(df_scan["P&L (₹)"].sum()) if not df_scan.empty else 0.0
+    total_booked_prof = float(df_scan["Booked Profit"].sum()) if not df_scan.empty else 0.0
+    total_pnl = float(df_scan["P&L"].sum()) if not df_scan.empty else 0.0
 
     st.session_state["booked_count"] = booked_cnt
     st.session_state["sl_hit_count"] = sl_cnt
+    st.session_state["total_booked_profit"] = total_booked_prof
     st.session_state["single_source_pnl"] = total_pnl
 
     st.markdown('<div class="lq-log-shell">', unsafe_allow_html=True)
@@ -1957,8 +1979,8 @@ def render_scanner():
     with hdr_col:
         st.markdown(
             f'<div class="lq-log-top">'
-            f'<span class="lq-log-title">CE &amp; PE SCANNER • {escape(index_choice)} • {scan_date:%d %b %Y}</span>'
-            f'<span class="lq-log-meta">Booked: {booked_cnt} &nbsp;|&nbsp; SL Hit: {sl_cnt} &nbsp;|&nbsp; Tick: {last_tick:%H:%M:%S}</span>'
+            f'<span class="lq-log-title">CE &amp; PE FULL ENTRY DETAILS • {escape(index_choice)} • {scan_date:%d %b %Y}</span>'
+            f'<span class="lq-log-meta">Booked: {booked_cnt} &nbsp;|&nbsp; SL Hit: {sl_cnt} &nbsp;|&nbsp; Booked Profit: +₹{total_booked_prof:,.0f} &nbsp;|&nbsp; Tick: {last_tick:%H:%M:%S}</span>'
             f'</div>',
             unsafe_allow_html=True,
         )
@@ -1970,10 +1992,9 @@ def render_scanner():
     if df_scan.empty:
         st.info("No CE or PE Yellow Candle breakout setup yet.")
     else:
-        render_minimal_scanner_html(df_scan)
+        render_full_entry_table_html(df_scan)
     st.markdown("</div>", unsafe_allow_html=True)
 
-    # Date-Wise Search (only when selected in sidebar)
     if nav_choice == "Date-Wise Search":
         c_from, c_to, c_btn = st.columns([1.2, 1.2, 1.0])
         with c_from:
@@ -2003,7 +2024,7 @@ def render_scanner():
                             d_feed.load(contracts_df)
                             d_trades = scan_day(d_feed.day_view(timeframe), Rules(lot_size=d_feed.lot_size, **rule_values))
                             for tr_item in d_trades:
-                                dw_rows.append({"Date": d_item.strftime("%Y-%m-%d"), **tr_item.simple_row()})
+                                dw_rows.append({"Date": d_item.strftime("%Y-%m-%d"), **tr_item.full_entry_row()})
                         except Exception:
                             pass
                 st.session_state["dw_rows"] = dw_rows
