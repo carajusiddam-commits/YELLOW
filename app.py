@@ -112,7 +112,7 @@ HERO_HTML = """
   <div class="tagline">First Yellow Candle Breakout. Automated Execution. Capital Protection.</div>
   <div class="chips">
     <div class="signal"><span class="bull">▲ 1ST YELLOW HIGH BREAK</span> • 1 CE + 1 PE Strike/Day</div>
-    <div class="signal"><span class="bear">▼ BELOW SL EXIT</span> • T1–T9 (2R–10R) Targets</div>
+    <div class="signal"><span class="bear">▼ BELOW SL EXIT</span> • Target / SL Booked</div>
   </div>
   <div class="principles">
     <div class="principle"><small>PRINCIPLE 01</small><b>Trade Less.</b></div>
@@ -488,7 +488,7 @@ def login_gate():
 login_gate()
 
 # =============================================================================
-# 0. TERMINAL THEME (Refined Pro Sidebar + Clean Terminal Cards)
+# 0. TERMINAL THEME
 # =============================================================================
 st.markdown(
     """
@@ -611,61 +611,25 @@ st.markdown(
     .mode-card.paper-active { border-color: #7DD3FC; background: #F0F9FF; }
     .mode-card.real-active  { border-color: #6EE7B7; background: #ECFDF5; }
 
-    .cap-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 10px 0 12px 0; }
-    @media (max-width: 1150px) { .cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-    .cap-card { border-radius: 14px; padding: 13px 15px; background: #FFFFFF; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
-        border: 1px solid #E2E8F0; display: flex; align-items: center; gap: 12px; }
-    .cap-card.tint-green { background: #F8FCFA; border-color: #BBF7D0; }
-    .cap-card.tint-amber { background: #FFFDF7; border-color: #FDE68A; }
-    .cap-card.tint-blue  { background: #F8FAFF; border-color: #BFDBFE; }
-    .cap-card.tint-violet{ background: #FAF8FF; border-color: #DDD6FE; }
-    .cap-icon { width: 40px; height: 40px; border-radius: 11px; display: flex; align-items: center; justify-content: center; font-size: 1.15rem; flex-shrink: 0; color: #FFFFFF; }
-    .ic-green { background: #059669; } .ic-amber { background: #D97706; } .ic-blue { background: #2563EB; } .ic-violet { background: #7C3AED; }
-    .cap-label { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #475569; }
-    .cap-value { font-size: 1.36rem; font-weight: 800; font-family: 'JetBrains Mono', monospace; margin-top: 2px; line-height: 1.15; }
-
-    .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
-    @media (max-width: 1100px) { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-    .kpi-tile { border-radius: 14px; padding: 13px 15px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
-        display: flex; align-items: center; gap: 11px; border: 1px solid transparent; }
-    .kt-blue   { background: #EEF2FF; border-color: #C7D2FE; color: #1E3A8A; }
-    .kt-green  { background: #ECFDF5; border-color: #A7F3D0; color: #065F46; }
-    .kt-red    { background: #FEF2F2; border-color: #FECACA; color: #991B1B; }
-    .kt-orange { background: #FFFBEB; border-color: #FDE68A; color: #92400E; }
-    .kt-purple { background: #F5F3FF; border-color: #DDD6FE; color: #5B21B6; }
-    .kt-badge  { width: 38px; height: 38px; border-radius: 10px; background: rgba(15, 23, 42, 0.06);
-        display: flex; align-items: center; justify-content: center; font-size: 1.1rem; flex-shrink: 0; }
-    .kt-lbl    { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.85; }
-    .kt-val    { font-size: 1.35rem; font-weight: 800; font-family: 'JetBrains Mono', monospace; line-height: 1.15; margin-top: 2px; }
-
-    .val-green { color: #047857; } .val-red { color: #B91C1C; } .val-blue { color: #1D4ED8; } .val-yellow { color: #B45309; } .val-purple { color: #6D28D9; }
+    .val-green { color: #047857; } .val-red { color: #B91C1C; }
 
     .lq-log-shell { background: #FFFFFF; border: 1px solid var(--border-subtle); border-radius: 16px; padding: 16px 18px;
         box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04); margin-bottom: 14px; }
     .lq-log-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
     .lq-log-title { font-size: 1.0rem; font-weight: 800; letter-spacing: 0.03em; color: #0F172A; text-transform: uppercase; }
     .lq-log-meta { font-size: 0.74rem; color: #475569; font-family: 'JetBrains Mono', monospace; }
-    .lq-section-header { display: flex; align-items: center; gap: 10px; margin: 16px 0 8px 0; padding-bottom: 6px; border-bottom: 1px solid var(--border-subtle); }
-    .lq-section-title { font-size: 0.96rem; font-weight: 700; letter-spacing: 0.04em; color: #0F172A; text-transform: uppercase; }
     .lq-table-wrap { overflow-x: auto; border-radius: 12px; border: 1px solid #CBD5E1; background: #FFFFFF; margin-bottom: 8px; }
-    table.lq-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; font-family: 'JetBrains Mono', monospace; }
-    table.lq-table thead tr { background: linear-gradient(90deg, #2563EB 0%, #3B82F6 100%); }
-    table.lq-table th { padding: 10px 11px; text-align: left; color: #FFFFFF; font-family: 'Inter', sans-serif; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
-    table.lq-table td { padding: 9px 11px; border-bottom: 1px solid #E2E8F0; color: #0F172A; white-space: nowrap; }
+    table.lq-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; font-family: 'JetBrains Mono', monospace; }
+    table.lq-table thead tr { background: linear-gradient(90deg, #1E3A8A 0%, #2563EB 100%); }
+    table.lq-table th { padding: 11px 13px; text-align: left; color: #FFFFFF; font-family: 'Inter', sans-serif; font-size: 0.74rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; }
+    table.lq-table td { padding: 11px 13px; border-bottom: 1px solid #E2E8F0; color: #0F172A; white-space: nowrap; }
     table.lq-table tbody tr.row-target { background: #ECFDF5; }
-    table.lq-table tbody tr.row-trail { background: #EFF6FF; }
-    table.lq-table tbody tr.row-fastsl { background: #FFF7ED; }
     table.lq-table tbody tr.row-sl { background: #FEF2F2; }
     table.lq-table tbody tr.row-open { background: #FFFBEB; }
-    .chip { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 0.67rem; font-weight: 800; }
+    .chip { display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 0.72rem; font-weight: 800; }
     .chip-ce { background: #DCFCE7; color: #047857; border: 1px solid #86EFAC; }
     .chip-pe { background: #FEE2E2; color: #B91C1C; border: 1px solid #FCA5A5; }
-    .chip-yc { background: #FEF9C3; color: #854D0E; border: 1px solid #FDE047; margin-left: 4px; }
-    .chip-tr { background: #E0E7FF; color: #3730A3; border: 1px solid #A5B4FC; margin-left: 4px; }
-    .chip-fs { background: #FFEDD5; color: #9A3412; border: 1px solid #FDBA74; margin-left: 4px; }
     .chip-target { background: #DCFCE7; color: #047857; border: 1px solid #6EE7B7; }
-    .chip-trail { background: #DBEAFE; color: #1E40AF; border: 1px solid #93C5FD; }
-    .chip-fastsl { background: #FFEDD5; color: #9A3412; border: 1px solid #FDBA74; }
     .chip-sl { background: #FEE2E2; color: #B91C1C; border: 1px solid #FCA5A5; }
     .chip-open { background: #FEF3C7; color: #B45309; border: 1px solid #FCD34D; }
     .pnl-pos { color: #047857; font-weight: 800; } .pnl-neg { color: #DC2626; font-weight: 800; } .pnl-neu { color: #64748B; }
@@ -675,7 +639,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. YELLOW CANDLE STRATEGY ENGINE (1st Yellow Candle Only + 1 CE & 1 PE Strike/Day + Chart Calc)
+# 1. YELLOW CANDLE STRATEGY ENGINE (1st Yellow Candle Only + 1 CE & 1 PE Strike/Day)
 # =============================================================================
 EPS = 1e-9
 
@@ -716,15 +680,6 @@ class Rules:
 
 
 @dataclass
-class TargetLevel:
-    label: str
-    r_multiple: int
-    price: float
-    profit: float
-    reached: bool
-
-
-@dataclass
 class YellowSetup:
     candle_time: datetime
     high: float
@@ -750,35 +705,46 @@ class Trade:
     purchase_value: float = 0.0
     tags: str = "1ST YELLOW CANDLE"
     status: str = "OPEN"
+    exit_price: float | None = None
     exit_time: datetime | None = None
     pnl: float = 0.0
     trail_locked: bool = False
     highest_target: str = "NONE"
-    targets: list[TargetLevel] = field(default_factory=list)
 
-    def row(self, live_ltp: float | None = None) -> dict:
+    @property
+    def booked_label(self) -> str:
+        if self.status in ("TARGET HIT", "TRAIL LOCK HIT"):
+            return "TARGET BOOKED"
+        if self.status in ("SL HIT", "FAST SL HIT"):
+            return "SL HIT"
+        return "OPEN"
+
+    @property
+    def exit_level(self) -> float | None:
+        if self.status in ("TARGET HIT", "TRAIL LOCK HIT"):
+            return round(self.exit_price if self.exit_price is not None else self.target, 2)
+        if self.status in ("SL HIT", "FAST SL HIT"):
+            return round(self.exit_price if self.exit_price is not None else self.stop, 2)
+        return None
+
+    def simple_row(self, live_ltp: float | None = None) -> dict:
         display_pnl = self.pnl
         if self.status == "OPEN" and live_ltp is not None and live_ltp > 0:
             display_pnl = (live_ltp - self.entry) * self.qty
+        ex_lvl = self.exit_level
+        if ex_lvl is not None:
+            exit_str = f"₹{ex_lvl:,.2f}"
+        elif live_ltp is not None and live_ltp > 0:
+            exit_str = f"LTP ₹{live_ltp:,.2f}"
+        else:
+            exit_str = f"Tgt ₹{self.target:,.2f} / SL ₹{self.stop:,.2f}"
         return {
+            "Side": self.side,
             "Strike": self.strike,
-            "Type": self.side,
-            "Mode": self.mode,
-            "Yellow Time": f"{self.yellow_time:%H:%M}",
-            "Entry Time": f"{self.entry_time:%H:%M}",
-            "Exit Time": f"{self.exit_time:%H:%M}" if self.exit_time else "-",
-            "Entry": round(self.entry, 2),
-            "SL": round(self.stop, 2),
-            "Target": round(self.target, 2),
-            "Max Tgt": self.highest_target,
-            "LTP": round(live_ltp, 2) if (live_ltp is not None and live_ltp > 0) else "-",
-            "Lots": self.lots,
-            "Qty": self.qty,
-            "SL Risk (₹)": round(self.actual_sl_risk, 2),
-            "Buy Val (₹)": round(self.purchase_value, 2),
-            "Status": self.status,
+            "Entry Level": f"₹{self.entry:,.2f}",
+            "Exit / Target / SL Level": exit_str,
+            "Result": self.booked_label,
             "P&L (₹)": round(display_pnl, 2),
-            "Tags": self.tags,
         }
 
 
@@ -787,10 +753,6 @@ def _to_ticks(val: float, mintick: float) -> int:
 
 
 def evaluate_yellow_candle(c: Candle, rules: Rules) -> YellowSetup | None:
-    """Valid Yellow Candle:
-    1) Single-sided wick (not both upper & lower wick present)
-    2) ((high - low) / high) * 100 <= max_yellow_range_pct
-    """
     mt = rules.mintick
     o_t = _to_ticks(c.open, mt)
     h_t = _to_ticks(c.high, mt)
@@ -827,21 +789,6 @@ def evaluate_yellow_candle(c: Candle, rules: Rules) -> YellowSetup | None:
     )
 
 
-def find_yellow_setups(candles: list[Candle], rules: Rules, ignore_price_range: bool = False) -> list[tuple[int, YellowSetup]]:
-    out: list[tuple[int, YellowSetup]] = []
-    for idx, c in enumerate(candles):
-        if not ignore_price_range:
-            in_range = (rules.price_min - EPS <= c.close <= rules.price_max + EPS) or (
-                rules.price_min - EPS <= c.high <= rules.price_max + EPS
-            )
-            if not in_range:
-                continue
-        yc = evaluate_yellow_candle(c, rules)
-        if yc is not None:
-            out.append((idx, yc))
-    return out
-
-
 def _price_tier_ok(entry_price: float, sl_price: float, rules: Rules) -> bool:
     sl_pts = entry_price - sl_price
     if sl_pts <= 0.0:
@@ -855,68 +802,20 @@ def _price_tier_ok(entry_price: float, sl_price: float, rules: Rules) -> bool:
     return True
 
 
-def _build_t1_to_t9(entry: float, risk_pts: float, qty: int, subsequent: list[Candle]) -> list[TargetLevel]:
-    max_high = max((b.high for b in subsequent), default=entry)
-    r_step = max(0.05, round(risk_pts, 2))
-    levels_out: list[TargetLevel] = []
-    for r in range(2, 11):  # 2R..10R => T1..T9
-        t_price = round(entry + r * r_step, 2)
-        t_profit = round((t_price - entry) * qty, 2)
-        levels_out.append(
-            TargetLevel(
-                label=f"T{r - 1}",
-                r_multiple=r,
-                price=t_price,
-                profit=t_profit,
-                reached=max_high >= t_price - EPS,
-            )
-        )
-    return levels_out
-
-
 def compute_chart_sizing(
     entry_price: float,
     sl_price: float,
     risk_budget: float,
     lot_size: int,
-    subsequent: list[Candle],
     mintick: float = 0.05,
-) -> tuple[int, int, float, float, float, list[TargetLevel], str]:
-    """Matches chart calculation:
-    - SL points = Entry - SL
-    - Lots = max(1, round(Risk Budget / (SL points * Lot Size)))
-    - Final Quantity = Lots * Lot Size
-    - Actual SL Risk = SL points * Final Quantity
-    - Purchase Value = Entry * Final Quantity
-    - T1 (2R) .. T9 (10R) using step = Entry - SL
-    """
+) -> tuple[int, int, float, float, float]:
     sl_pts = max(mintick, round(entry_price - sl_price, 2))
     lots = max(1, int(round(risk_budget / max(EPS, sl_pts * max(1, lot_size)))))
     qty = lots * max(1, lot_size)
     actual_sl_risk = round(sl_pts * qty, 2)
     purchase_value = round(entry_price * qty, 2)
-    t_ladder = _build_t1_to_t9(entry_price, sl_pts, qty, subsequent)
-    reached = [t for t in t_ladder if t.reached]
-    highest_tgt = f"{reached[-1].label} ({reached[-1].r_multiple}R)" if reached else "NONE"
-    default_target = t_ladder[0].price if t_ladder else round(entry_price + 2 * sl_pts, 2)
-    return lots, qty, actual_sl_risk, purchase_value, default_target, t_ladder, highest_tgt
-
-
-def _append_tag(existing: str, new_tag: str) -> str:
-    parts = [p.strip() for p in (existing or "").split(",") if p.strip()]
-    if new_tag and new_tag not in parts:
-        parts.append(new_tag)
-    return ", ".join(parts)
-
-
-def levels(prev_high: float, prev_low: float, prev_close: float) -> dict:
-    p = (prev_high + prev_low + prev_close) / 3
-    day_range = prev_high - prev_low
-    return {
-        "P": p, "R1": 2 * p - prev_low, "R2": p + day_range,
-        "S1": 2 * p - prev_high, "S2": p - day_range,
-        "S3": prev_low - 2 * (prev_high - p), "PDC": prev_close, "PDC/2": prev_close / 2,
-    }
+    default_target = round(entry_price + 2 * sl_pts, 2)
+    return lots, qty, actual_sl_risk, purchase_value, default_target
 
 
 def run_strike(
@@ -927,10 +826,6 @@ def run_strike(
     side: str = "",
     unfinished_from: datetime | None = None,
 ) -> list[Trade]:
-    """Strict rule per strike:
-    - Only the DAY'S FIRST valid Yellow Candle is important; ignore all other Yellow Candles.
-    - Entry is formed ONLY from that first Yellow Candle's high breakout.
-    """
     if not candles:
         return []
 
@@ -946,7 +841,7 @@ def run_strike(
         if yc is not None:
             first_yc_idx = idx
             first_yc = yc
-            break  # ONLY DAY FIRST YELLOW CANDLE
+            break
 
     if first_yc is None or first_yc_idx is None:
         return []
@@ -978,19 +873,18 @@ def run_strike(
         return []
 
     entry_bar = candles[entry_idx]
-    lots, qty, actual_sl_risk, purchase_value, target_price, t_ladder, highest_tgt = compute_chart_sizing(
+    lots, qty, actual_sl_risk, purchase_value, target_price = compute_chart_sizing(
         entry_price=entry_price,
         sl_price=sl_price,
         risk_budget=rules.risk_per_trade,
         lot_size=rules.lot_size,
-        subsequent=candles[entry_idx + 1 :],
         mintick=rules.mintick,
     )
 
     tr = Trade(
         strike=strike,
         side=side,
-        mode=f"1ST YC ({first_yc.wick_side})",
+        mode=first_yc.wick_side,
         yellow_time=first_yc.candle_time,
         entry_time=entry_bar.time,
         entry=entry_price,
@@ -1000,11 +894,8 @@ def run_strike(
         qty=qty,
         actual_sl_risk=actual_sl_risk,
         purchase_value=purchase_value,
-        tags=f"1ST YELLOW, {first_yc.range_pct:.1f}%",
         status="OPEN",
         pnl=round((entry_bar.close - entry_price) * qty, 2),
-        highest_target=highest_tgt,
-        targets=t_ladder,
     )
 
     peak_high = entry_bar.high
@@ -1020,7 +911,6 @@ def run_strike(
                 if locked_sl > tr.stop + EPS:
                     tr.stop = round(locked_sl, 2)
                     tr.trail_locked = True
-                    tr.tags = _append_tag(tr.tags, f"TRAIL ₹{int(round(rules.trail_lock_profit))}")
 
         effective_sl = tr.stop
         fast_sl_triggered = False
@@ -1038,32 +928,28 @@ def run_strike(
                 effective_sl = round(fast_sl_price, 2)
                 fast_sl_triggered = True
 
-        # Below SL is exit
         if c.low < effective_sl - EPS:
             if tr.trail_locked:
                 tr.status = "TRAIL LOCK HIT"
+                tr.exit_price = tr.stop
                 tr.pnl = round((tr.stop - tr.entry) * tr.qty, 2)
             elif fast_sl_triggered:
                 tr.stop = effective_sl
+                tr.exit_price = effective_sl
                 tr.status = "FAST SL HIT"
                 tr.pnl = round((effective_sl - tr.entry) * tr.qty, 2)
-                tr.tags = _append_tag(tr.tags, f"FAST SL ₹{int(round(rules.fast_sl_max_loss))}")
             else:
+                tr.exit_price = tr.stop
                 tr.status = "SL HIT"
                 tr.pnl = round((tr.stop - tr.entry) * tr.qty, 2)
             tr.exit_time = c.time
-            tr.targets = _build_t1_to_t9(tr.entry, max(rules.mintick, tr.entry - tr.stop), tr.qty, candles[j + 1 :])
-            reached = [t for t in tr.targets if t.reached]
-            tr.highest_target = f"{reached[-1].label} ({reached[-1].r_multiple}R)" if reached else "NONE"
             return [tr]
 
         if c.high >= tr.target - EPS:
             tr.status = "TARGET HIT"
+            tr.exit_price = tr.target
             tr.pnl = round((tr.target - tr.entry) * tr.qty, 2)
             tr.exit_time = c.time
-            tr.targets = _build_t1_to_t9(tr.entry, max(rules.mintick, tr.entry - tr.stop), tr.qty, candles[j + 1 :])
-            reached = [t for t in tr.targets if t.reached]
-            tr.highest_target = f"{reached[-1].label} ({reached[-1].r_multiple}R)" if reached else "NONE"
             return [tr]
 
     last_bar = candles[-1]
@@ -1074,7 +960,6 @@ def run_strike(
 
 
 def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
-    """Daily rule: select ONLY ONE strike on CE side and ONE strike on PE side."""
     ce_candidates: list[Trade] = []
     pe_candidates: list[Trade] = []
 
@@ -1106,7 +991,6 @@ def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
 # =============================================================================
 SCRIP_URL = "https://images.dhan.co/api-data/api-scrip-master.csv"
 MARKET_OPEN, MARKET_CLOSE = dtime(9, 15), dtime(15, 30)
-AUTO_REFRESH_START = dtime(9, 14)
 INDEXES = {
     "NIFTY": {"id": "13", "exchange": "NSE", "segment": "NSE_FNO", "step": 50},
     "SENSEX": {"id": "51", "exchange": "BSE", "segment": "BSE_FNO", "step": 100},
@@ -1454,15 +1338,6 @@ class DayFeed:
             view[label] = (self.sides[label], self.prev[label], group(bars, timeframe), unfinished)
         return view
 
-    def prev_day_view(self, timeframe: int) -> dict:
-        with self._lock:
-            prev_snap = {label: sorted(bars) for label, bars in self.prev_bars.items()}
-        out = {}
-        for label, bars in prev_snap.items():
-            if bars:
-                out[label] = (self.sides[label], group(bars, timeframe))
-        return out
-
 
 class LiveRefreshWorker:
     def __init__(
@@ -1657,79 +1532,36 @@ def on_real_toggle():
 
 
 # =============================================================================
-# 4. TABLES
+# 4. MINIMAL SCANNER TABLE (CE/PE Strike, Entry Level, Exit Level, Booked / SL Hit)
 # =============================================================================
-def render_strike_table_html(df: pd.DataFrame):
+def render_minimal_scanner_html(df: pd.DataFrame):
     rows = []
     for _, r in df.iterrows():
-        opt_type = str(r.get("Type", ""))
-        pnl = float(r.get("Net P&L (₹)", 0))
-        type_cls = "chip-ce" if opt_type == "CE" else "chip-pe"
-        pnl_cls = "pnl-pos" if pnl > 0 else ("pnl-neg" if pnl < 0 else "pnl-neu")
-        pnl_str = f"+₹{pnl:,.0f}" if pnl > 0 else (f"-₹{abs(pnl):,.0f}" if pnl < 0 else "₹0")
-        rows.append(
-            f"<tr><td><b>{r.get('Strike','')}</b></td><td><span class='chip {type_cls}'>{opt_type}</span></td>"
-            f"<td>₹{float(r.get('9:15 Price (₹)',0)):,.2f}</td>"
-            f"<td>₹{float(r.get('Last Price (₹)',0)):,.2f}</td><td>{int(r.get('Entries',0))}</td>"
-            f"<td class='val-green'><b>{int(r.get('Target Hit',0))}</b></td>"
-            f"<td class='val-red'><b>{int(r.get('SL Hit',0))}</b></td>"
-            f"<td class='{pnl_cls}'>{pnl_str}</td></tr>"
-        )
-    st.markdown(
-        f"<div class='lq-table-wrap'><table class='lq-table'><thead><tr>"
-        f"<th>Strike</th><th>Type</th><th>9:15 Price</th><th>Last Price</th>"
-        f"<th>Entries</th><th>Target</th><th>SL</th><th>Net P&amp;L</th></tr></thead><tbody>"
-        + "".join(rows) + "</tbody></table></div>",
-        unsafe_allow_html=True,
-    )
-
-
-def render_trade_log_html(df: pd.DataFrame):
-    rows = []
-    for _, r in df.iterrows():
-        status, opt_type = str(r.get("Status", "")), str(r.get("Type", ""))
+        opt_type = str(r.get("Side", ""))
+        result_txt = str(r.get("Result", "OPEN"))
         pnl = float(r.get("P&L (₹)", 0))
-        ltp_val = r.get("LTP", "-")
-        ltp_str = f"₹{float(ltp_val):,.2f}" if isinstance(ltp_val, (int, float)) else str(ltp_val)
-        if status == "TARGET HIT":
-            row_cls, st_cls = "row-target", "chip-target"
-        elif status == "TRAIL LOCK HIT":
-            row_cls, st_cls = "row-trail", "chip-trail"
-        elif status == "FAST SL HIT":
-            row_cls, st_cls = "row-fastsl", "chip-fastsl"
-        elif status == "SL HIT":
-            row_cls, st_cls = "row-sl", "chip-sl"
-        else:
-            row_cls, st_cls = "row-open", "chip-open"
         type_cls = "chip-ce" if opt_type == "CE" else "chip-pe"
+        if result_txt == "TARGET BOOKED":
+            row_cls, res_cls = "row-target", "chip-target"
+        elif result_txt == "SL HIT":
+            row_cls, res_cls = "row-sl", "chip-sl"
+        else:
+            row_cls, res_cls = "row-open", "chip-open"
         pnl_cls = "pnl-pos" if pnl > 0 else ("pnl-neg" if pnl < 0 else "pnl-neu")
         pnl_str = f"+₹{pnl:,.0f}" if pnl > 0 else (f"-₹{abs(pnl):,.0f}" if pnl < 0 else "₹0")
-        tags_str = str(r.get("Tags") or "")
-        tag_badges = ""
-        for part in [p.strip() for p in tags_str.split(",") if p.strip()]:
-            if "YELLOW" in part:
-                tag_badges += f"<span class='chip chip-yc'>{escape(part)}</span>"
-            elif part.startswith("FAST SL"):
-                tag_badges += f"<span class='chip chip-fs'>{escape(part)}</span>"
-            else:
-                tag_badges += f"<span class='chip chip-tr'>{escape(part)}</span>"
         rows.append(
-            f"<tr class='{row_cls}'><td><b>{r.get('Strike','')}</b>{tag_badges}</td>"
-            f"<td><span class='chip {type_cls}'>{opt_type}</span></td>"
-            f"<td>{r.get('Mode','')}</td><td>{r.get('Yellow Time','-')}</td>"
-            f"<td>{r.get('Entry Time','')}</td><td>{r.get('Exit Time','')}</td>"
-            f"<td>₹{float(r.get('Entry',0)):,.2f}</td><td>₹{float(r.get('SL',0)):,.2f}</td>"
-            f"<td>₹{float(r.get('Target',0)):,.2f}</td><td>{r.get('Max Tgt','-')}</td>"
-            f"<td>{ltp_str}</td><td>{int(r.get('Lots',0))}</td><td>{int(r.get('Qty',0))}</td>"
-            f"<td>₹{float(r.get('SL Risk (₹)',0)):,.2f}</td><td>₹{float(r.get('Buy Val (₹)',0)):,.2f}</td>"
-            f"<td><span class='chip {st_cls}'>{status}</span></td>"
-            f"<td class='{pnl_cls}'>{pnl_str}</td></tr>"
+            f"<tr class='{row_cls}'>"
+            f"<td><span class='chip {type_cls}'>{escape(opt_type)}</span></td>"
+            f"<td><b>{escape(str(r.get('Strike', '')))}</b></td>"
+            f"<td>{escape(str(r.get('Entry Level', '')))}</td>"
+            f"<td>{escape(str(r.get('Exit / Target / SL Level', '')))}</td>"
+            f"<td><span class='chip {res_cls}'>{escape(result_txt)}</span></td>"
+            f"<td class='{pnl_cls}'>{pnl_str}</td>"
+            f"</tr>"
         )
     st.markdown(
         "<div class='lq-table-wrap'><table class='lq-table'><thead><tr>"
-        "<th>Strike</th><th>Opt</th><th>Mode</th><th>YC Time</th><th>Entry Time</th><th>Exit Time</th>"
-        "<th>Entry</th><th>SL</th><th>Target</th><th>Max Tgt</th><th>LTP</th><th>Lots</th><th>Qty</th>"
-        "<th>SL Risk</th><th>Buy Val</th><th>Status</th><th>P&amp;L</th>"
+        "<th>Side</th><th>Strike</th><th>Entry Level</th><th>Exit / Target / SL Level</th><th>Booked / SL Hit</th><th>P&amp;L</th>"
         "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>",
         unsafe_allow_html=True,
     )
@@ -1772,13 +1604,12 @@ def on_scan_param_change():
     drop_feed()
 
 
-NAV_ITEMS = ["Dashboard", "Date-Wise Search", "Account & Token", "Scanner & Proxy", "Trade Log", "Settings"]
+NAV_ITEMS = ["Dashboard", "Date-Wise Search", "Account & Token", "Scanner & Proxy", "Settings"]
 NAV_LABELS = {
     "Dashboard": "🏠   Dashboard",
     "Date-Wise Search": "📅   Date-Wise Search",
     "Account & Token": "🔑   Account & Token",
     "Scanner & Proxy": "◎   Scanner & Proxy",
-    "Trade Log": "☰   Trade Log",
     "Settings": "⚙   Yellow Candle Rules",
 }
 
@@ -1929,7 +1760,7 @@ rule_values = dict(
 )
 
 # =============================================================================
-# 6. HEADER + SINGLE-SOURCE LIVE P&L PILL + MODE TOGGLES
+# 6. HEADER + MODE TOGGLES
 # =============================================================================
 real_on_now = bool(st.session_state.get("real_trade_on", False))
 paper_on_now = bool(st.session_state.get("paper_trade_on", True))
@@ -1962,11 +1793,11 @@ st.markdown(
     f"""
     <div class="lq-header">
         <div>
-            <p class="lq-title">YELLOW CANDLE BOT 🟡</p>
-            <p class="lq-subtitle">LIVE DHANHQ / NSE SCANNER • 1ST YC ONLY • 1 CE + 1 PE STRIKE/DAY</p>
+            <p class="lq-title">YELLOW CANDLE SCANNER 🟡</p>
+            <p class="lq-subtitle">CE &amp; PE STRIKE • ENTRY &amp; EXIT LEVEL • BOOKED / SL HIT</p>
         </div>
         <div class="lq-badges-row">
-            <span class="lq-pill {mode_color}">🎓 {mode_label}</span>
+            <span class="lq-pill {mode_color}">{mode_label}</span>
             <span class="lq-pill green">🔗 DHAN: CONNECTED</span>
             <span class="lq-pill {mkt_color}">📅 {mkt_label}</span>
             <span class="lq-pill blue">{index_choice} ⌄</span>
@@ -1980,15 +1811,16 @@ st.markdown(
 @st.fragment(run_every=refresh_interval())
 def render_status_bar():
     now = now_ist()
-    last_tick = st.session_state.get("last_tick")
-    age_txt = f"{max(0, int((now - last_tick).total_seconds()))}s ago" if last_tick else ("LIVE" if is_live() else "ACTIVE")
     total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
+    booked_cnt = int(st.session_state.get("booked_count", 0))
+    sl_cnt = int(st.session_state.get("sl_hit_count", 0))
     pnl_pill_cls = "green" if total_pnl >= 0 else "pink"
     st.markdown(
         f'<div class="lq-subbar">'
         f'<span class="lq-pill blue">🕒 IST: {now:%H:%M:%S}</span>'
-        f'<span class="lq-pill">📡 TICK: {age_txt}</span>'
-        f'<span class="lq-pill {pnl_pill_cls}">📈 LIVE P&amp;L: {format_inr_signed(total_pnl)}</span>'
+        f'<span class="lq-pill green">✓ BOOKED: {booked_cnt}</span>'
+        f'<span class="lq-pill red">✕ SL HIT: {sl_cnt}</span>'
+        f'<span class="lq-pill {pnl_pill_cls}">📈 P&amp;L: {format_inr_signed(total_pnl)}</span>'
         f'</div>',
         unsafe_allow_html=True,
     )
@@ -2015,39 +1847,10 @@ if active_mode == "REAL":
 
 
 # =============================================================================
-# 7. DASHBOARD + DATE-WISE SCANNER + T1-T9 LADDER
+# 7. CLEAN CE + PE SCANNER VIEW
 # =============================================================================
-def render_t1_t9_table(trade_obj: Trade):
-    risk_pts = max(0.05, round(trade_obj.entry - trade_obj.stop, 2))
-    ladder = trade_obj.targets or _build_t1_to_t9(trade_obj.entry, risk_pts, trade_obj.qty, [])
-    rows = [
-        {
-            "Target": f"{tl.label} / {tl.r_multiple}R",
-            "Price": f"{tl.price:.2f}",
-            "Profit": f"+Rs {tl.profit:,.2f}",
-            "Reached": "YES" if tl.reached else "NO",
-        }
-        for tl in ladder
-    ]
-    st.dataframe(rows, hide_index=True, width="stretch")
-
-
 @st.fragment(run_every=refresh_interval())
-def render_dashboard():
-    funds = fund_limits(dhan_client_id, dhan_access_token) or (0.0, 0.0, 0.0)
-    total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
-    pnl_color_cls = "val-green" if total_pnl >= 0 else "val-red"
-
-    st.markdown(
-        f"""<div class="cap-grid">
-        <div class="cap-card tint-green"><div class="cap-icon ic-green">👛</div><div><div class="cap-label">Available Capital (Dhan)</div><div class="cap-value val-green">₹{funds[0]:,.2f}</div></div></div>
-        <div class="cap-card tint-amber"><div class="cap-icon ic-amber">🥞</div><div><div class="cap-label">Margin Utilized</div><div class="cap-value val-yellow">₹{funds[1]:,.2f}</div></div></div>
-        <div class="cap-card tint-blue"><div class="cap-icon ic-blue">🛡️</div><div><div class="cap-label">Start-of-Day Limit</div><div class="cap-value val-blue">₹{funds[2]:,.2f}</div></div></div>
-        <div class="cap-card tint-violet"><div class="cap-icon ic-violet">📈</div><div><div class="cap-label">Total P&amp;L (Live)</div><div class="cap-value {pnl_color_cls}">₹{total_pnl:,.0f}</div></div></div>
-        </div>""",
-        unsafe_allow_html=True,
-    )
-
+def render_scanner():
     now = now_ist()
     if scan_date.weekday() >= 5:
         st.session_state["last_tick"] = now
@@ -2059,8 +1862,7 @@ def render_dashboard():
         return
     if scan_date == now.date() and now.time() < MARKET_OPEN:
         st.session_state["last_tick"] = now
-        auto_note = "Auto-refresh active (live clock + UI ticking)." if refresh_interval() else "Auto-refresh paused."
-        st.info(f"Waiting for the first candle. Strikes are selected at 9:16. Time now: {now:%H:%M:%S} • {auto_note}")
+        st.info(f"Waiting for market open (09:15 IST). Time now: {now:%H:%M:%S}")
         return
 
     signature = (dhan_client_id, dhan_access_token, index_choice, scan_date, each_side, expiry_choice)
@@ -2073,7 +1875,7 @@ def render_dashboard():
             st.error(failed[2] + " Retrying shortly.")
             return
         try:
-            with st.spinner("Fast-loading candles across CE and PE strikes..."):
+            with st.spinner("Scanning CE & PE strikes..."):
                 drop_feed()
                 feed = DayFeed(DhanData(dhan_client_id, dhan_access_token), index_choice, scan_date, each_side, expiry_choice)
                 feed.load(load_contracts(index_choice))
@@ -2133,141 +1935,46 @@ def render_dashboard():
             st.error(f"⏰ Dhan Token Expired / Invalid: {snap['error']}")
         else:
             st.warning(f"Backend refresh note: {snap['error']}")
-    if feed.failed:
-        st.warning("Some strikes did not load. Press Run Scanner. " + "; ".join(feed.failed[:3]))
 
-    trade_rows = []
+    rows = []
     for t in day_trades:
         ltp = live_prices.get(t.strike)
         if ltp is None and t.strike in view and view[t.strike][2]:
             ltp = view[t.strike][2][-1].close
-        trade_rows.append(t.row(live_ltp=ltp))
+        rows.append(t.simple_row(live_ltp=ltp))
 
-    trades = pd.DataFrame(trade_rows)
-    status_col = trades["Status"] if not trades.empty else pd.Series(dtype=str)
-    t_cnt = int(status_col.isin(["TARGET HIT", "TRAIL LOCK HIT"]).sum())
-    s_cnt = int(status_col.isin(["SL HIT", "FAST SL HIT"]).sum())
-    o_cnt = int(status_col.isin(["OPEN", "OPEN AT EOD"]).sum())
-    computed_total_pnl = float(trades["P&L (₹)"].sum()) if not trades.empty else 0.0
-    st.session_state["single_source_pnl"] = computed_total_pnl
-    win = t_cnt / (t_cnt + s_cnt) * 100 if t_cnt + s_cnt else 0.0
+    df_scan = pd.DataFrame(rows)
+    booked_cnt = sum(1 for t in day_trades if t.booked_label == "TARGET BOOKED")
+    sl_cnt = sum(1 for t in day_trades if t.booked_label == "SL HIT")
+    total_pnl = float(df_scan["P&L (₹)"].sum()) if not df_scan.empty else 0.0
 
-    st.markdown(
-        f"""<div class="kpi-grid">
-        <div class="kpi-tile kt-blue"><div class="kt-badge">🟡</div><div><div class="kt-lbl">Entries (Max {rules.max_ce_per_day}CE+{rules.max_pe_per_day}PE)</div><div class="kt-val">{len(trades)}</div></div></div>
-        <div class="kpi-tile kt-green"><div class="kt-badge">✓</div><div><div class="kt-lbl">Target / Trail Wins</div><div class="kt-val">{t_cnt}</div></div></div>
-        <div class="kpi-tile kt-red"><div class="kt-badge">✕</div><div><div class="kt-lbl">Stop Loss Hits</div><div class="kt-val">{s_cnt}</div></div></div>
-        <div class="kpi-tile kt-orange"><div class="kt-badge">⏳</div><div><div class="kt-lbl">Open</div><div class="kt-val">{o_cnt}</div></div></div>
-        <div class="kpi-tile kt-purple"><div class="kt-badge">🏆</div><div><div class="kt-lbl">Win Rate</div><div class="kt-val">{win:.1f}%</div></div></div>
-        </div>""",
-        unsafe_allow_html=True,
-    )
-
-    # Previous Day Yellow Candles
-    prev_map = feed.prev_day_view(timeframe)
-    prev_yc_rows = []
-    for lbl, (p_side, p_bars) in sorted(prev_map.items()):
-        for _, yc in find_yellow_setups(p_bars, rules):
-            prev_yc_rows.append({
-                "Strike": lbl,
-                "Type": p_side,
-                "Prev YC Time": f"{yc.candle_time:%H:%M}",
-                "Wick": yc.wick_side,
-                "Entry (High)": yc.high,
-                "SL (Low)": yc.low,
-                "Range %": f"{yc.range_pct:.2f}%",
-            })
-    if prev_yc_rows:
-        st.markdown('<div class="lq-section-header"><span class="lq-section-title">🟡 Previous Session Yellow Candles</span></div>', unsafe_allow_html=True)
-        st.dataframe(pd.DataFrame(prev_yc_rows), hide_index=True, width="stretch")
-
-    log_title = "PAPER TRADE LOG" if active_mode == "PAPER" else "SIGNAL / REAL TRADE LOG"
-    log_title += f" - {timeframe}-MIN 1ST YELLOW CANDLE - {feed.expiry:%d %b} EXPIRY"
-    iv = refresh_interval()
-    auto_tag = f"auto-refresh {iv}s ON (live market)" if (live and iv) else (f"auto-refresh {iv}s ON (always active)" if iv else "auto-refresh OFF")
-    age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if (iv and last_tick) else ""
-    day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else f"SCAN DATE {scan_date:%d %b %Y} • TICK {last_tick:%H:%M:%S}{age_txt}"
-    meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • Range ₹{price_min:.0f}-₹{price_max:.0f} • Max YC {rules.max_yellow_range_pct:.1f}% • 1 CE + 1 PE Strike/Day"
+    st.session_state["booked_count"] = booked_cnt
+    st.session_state["sl_hit_count"] = sl_cnt
+    st.session_state["single_source_pnl"] = total_pnl
 
     st.markdown('<div class="lq-log-shell">', unsafe_allow_html=True)
     hdr_col, btn_col = st.columns([6.5, 0.6])
     with hdr_col:
         st.markdown(
             f'<div class="lq-log-top">'
-            f'<span class="lq-log-title">📊 {escape(log_title)}</span>'
-            f'<span class="lq-log-meta">{escape(meta_text)}</span>'
+            f'<span class="lq-log-title">CE &amp; PE SCANNER • {escape(index_choice)} • {scan_date:%d %b %Y}</span>'
+            f'<span class="lq-log-meta">Booked: {booked_cnt} &nbsp;|&nbsp; SL Hit: {sl_cnt} &nbsp;|&nbsp; Tick: {last_tick:%H:%M:%S}</span>'
             f'</div>',
             unsafe_allow_html=True,
         )
     with btn_col:
-        if st.button("↻", key="lq_sync_refresh", help="Reload full day / Sync UI"):
+        if st.button("↻", key="lq_sync_refresh", help="Refresh scan"):
             on_scan_param_change()
             st.rerun()
 
-    if trades.empty:
-        st.info("No 1st Yellow Candle breakout entry yet.")
+    if df_scan.empty:
+        st.info("No CE or PE Yellow Candle breakout setup yet.")
     else:
-        render_trade_log_html(trades)
+        render_minimal_scanner_html(df_scan)
     st.markdown("</div>", unsafe_allow_html=True)
 
-    # Chart-Matched Sizing & T1..T9 (2R..10R) Target Ladder for Selected Day Trades
-    if day_trades:
-        st.markdown('<div class="lq-section-header"><span class="lq-section-title">🎯 Order Sizing & T1–T9 (2R–10R) Target Ladder</span></div>', unsafe_allow_html=True)
-        for tr in day_trades:
-            with st.expander(
-                f"{tr.strike} ({tr.side}) — Entry: {tr.entry:.2f} | SL: {tr.stop:.2f} | "
-                f"Lots: {tr.lots} | Qty: {tr.qty} | SL Risk: Rs {tr.actual_sl_risk:,.2f} | Buy Val: Rs {tr.purchase_value:,.2f}",
-                expanded=True,
-            ):
-                render_t1_t9_table(tr)
-
-    if snap.get("order_events"):
-        st.markdown('<div class="lq-section-header"><span class="lq-section-title">📡 Backend Order Dispatch Log</span></div>', unsafe_allow_html=True)
-        for ev in snap["order_events"]:
-            st.code(ev, language=None)
-
-    if nav_choice in ("Dashboard", "Date-Wise Search", "Scanner & Proxy", "Trade Log"):
-        st.markdown('<div class="lq-section-header"><span class="lq-section-title">🔍 Check one strike (compare with its TradingView chart)</span></div>', unsafe_allow_html=True)
-        pick = st.selectbox("Strike", sorted(view), index=None, placeholder="Choose a strike, for example 25450 PE", key="check_strike")
-        if pick:
-            side, prev, bars, unfinished = view[pick]
-            own = run_strike(bars, prev, rules, pick, side, unfinished)
-            st.caption(f"1st Yellow Candle signal of {pick}, expiry {feed.expiry:%d %b %Y}.")
-            if own:
-                own_ltp = live_prices.get(pick, bars[-1].close if bars else None)
-                render_trade_log_html(pd.DataFrame([t.row(live_ltp=own_ltp) for t in own]))
-                for tr in own:
-                    st.caption(f"T1–T9 Targets for {pick} @ Entry {tr.entry:.2f} / SL {tr.stop:.2f}:")
-                    render_t1_t9_table(tr)
-            else:
-                st.info("No 1st Yellow Candle entry on this strike.")
-            st.caption("Levels: " + "  •  ".join(f"{name} {value:.2f}" for name, value in levels(*prev).items()))
-
-        rows = []
-        for label, (side, prev, bars, _) in view.items():
-            mine = trades[trades["Strike"] == label] if not trades.empty else trades
-            in_range = any(b.low <= price_max and b.high >= price_min for b in bars)
-            if not (in_range or len(mine)):
-                continue
-            rows.append({
-                "Strike": label,
-                "Type": side,
-                "9:15 Price (₹)": bars[0].open,
-                "Last Price (₹)": live_prices.get(label, bars[-1].close),
-                "Entries": len(mine),
-                "Target Hit": int(mine["Status"].isin(["TARGET HIT", "TRAIL LOCK HIT"]).sum()) if len(mine) else 0,
-                "SL Hit": int(mine["Status"].isin(["SL HIT", "FAST SL HIT"]).sum()) if len(mine) else 0,
-                "Net P&L (₹)": float(mine["P&L (₹)"].sum()) if len(mine) else 0.0,
-            })
-        st.markdown(f'<div class="lq-section-header"><span class="lq-section-title">🎯 Strikes that traded in ₹{price_min}-₹{price_max} (CE + PE)</span></div>', unsafe_allow_html=True)
-        if rows:
-            render_strike_table_html(pd.DataFrame(rows).sort_values("Strike"))
-        else:
-            st.info("No strike has traded in your price range.")
-
-    # Date-Wise Multi-Day Search
+    # Date-Wise Search (only when selected in sidebar)
     if nav_choice == "Date-Wise Search":
-        st.markdown('<div class="lq-section-header"><span class="lq-section-title">📅 Date-Wise Multi-Day Yellow Candle Search</span></div>', unsafe_allow_html=True)
         c_from, c_to, c_btn = st.columns([1.2, 1.2, 1.0])
         with c_from:
             from_dt = st.date_input("From Date", value=scan_date - timedelta(days=4), key="dw_from")
@@ -2277,75 +1984,39 @@ def render_dashboard():
             st.write("")
             run_dw = st.button("🔎 Search Date Range", key="dw_run_btn", width="stretch")
 
-        if run_dw or "dw_results_df" in st.session_state:
-            if run_dw:
-                if from_dt > to_dt:
-                    st.error("From Date must be on or before To Date.")
-                else:
-                    trading_days = []
-                    cur = from_dt
-                    while cur <= to_dt and cur <= now_ist().date():
-                        if cur.weekday() < 5:
-                            trading_days.append(cur)
-                        cur += timedelta(days=1)
+        if run_dw or "dw_rows" in st.session_state:
+            if run_dw and from_dt <= to_dt:
+                trading_days = []
+                cur = from_dt
+                while cur <= to_dt and cur <= now_ist().date():
+                    if cur.weekday() < 5:
+                        trading_days.append(cur)
+                    cur += timedelta(days=1)
 
-                    dw_summary = []
-                    dw_all_trades = []
-                    dhan_client = DhanData(dhan_client_id, dhan_access_token)
-                    contracts_df = load_contracts(index_choice)
+                dw_rows = []
+                dhan_client = DhanData(dhan_client_id, dhan_access_token)
+                contracts_df = load_contracts(index_choice)
+                with st.spinner("Scanning dates..."):
+                    for d_item in trading_days:
+                        try:
+                            d_feed = DayFeed(dhan_client, index_choice, d_item, each_side, expiry_choice)
+                            d_feed.load(contracts_df)
+                            d_trades = scan_day(d_feed.day_view(timeframe), Rules(lot_size=d_feed.lot_size, **rule_values))
+                            for tr_item in d_trades:
+                                dw_rows.append({"Date": d_item.strftime("%Y-%m-%d"), **tr_item.simple_row()})
+                        except Exception:
+                            pass
+                st.session_state["dw_rows"] = dw_rows
 
-                    with st.spinner(f"Scanning {len(trading_days)} trading day(s) for 1st Yellow Candles..."):
-                        for d_item in trading_days:
-                            try:
-                                d_feed = DayFeed(dhan_client, index_choice, d_item, each_side, expiry_choice)
-                                d_feed.load(contracts_df)
-                                d_view = d_feed.day_view(timeframe)
-                                d_rules = Rules(lot_size=d_feed.lot_size, **rule_values)
-                                d_trades = scan_day(d_view, d_rules)
-                                ce_tr = next((t for t in d_trades if t.side == "CE"), None)
-                                pe_tr = next((t for t in d_trades if t.side == "PE"), None)
-                                day_net = round(sum(t.pnl for t in d_trades), 2)
-                                dw_summary.append({
-                                    "Date": d_item.strftime("%Y-%m-%d (%a)"),
-                                    "CE Trade": f"{ce_tr.strike} @ {ce_tr.entry:.2f} (SL {ce_tr.stop:.2f}, {ce_tr.lots}L/{ce_tr.qty}Q)" if ce_tr else "-",
-                                    "CE P&L (₹)": ce_tr.pnl if ce_tr else 0.0,
-                                    "PE Trade": f"{pe_tr.strike} @ {pe_tr.entry:.2f} (SL {pe_tr.stop:.2f}, {pe_tr.lots}L/{pe_tr.qty}Q)" if pe_tr else "-",
-                                    "PE P&L (₹)": pe_tr.pnl if pe_tr else 0.0,
-                                    "Entries": len(d_trades),
-                                    "Day P&L (₹)": day_net,
-                                })
-                                for tr_item in d_trades:
-                                    dw_all_trades.append({
-                                        "Date": d_item.strftime("%Y-%m-%d"),
-                                        **tr_item.row(),
-                                    })
-                            except Exception as exc:
-                                dw_summary.append({
-                                    "Date": d_item.strftime("%Y-%m-%d (%a)"),
-                                    "CE Trade": f"N/A ({exc})",
-                                    "CE P&L (₹)": 0.0,
-                                    "PE Trade": "-",
-                                    "PE P&L (₹)": 0.0,
-                                    "Entries": 0,
-                                    "Day P&L (₹)": 0.0,
-                                })
-
-                    st.session_state["dw_results_df"] = pd.DataFrame(dw_summary)
-                    st.session_state["dw_trades_df"] = pd.DataFrame(dw_all_trades)
-
-            if "dw_results_df" in st.session_state and not st.session_state["dw_results_df"].empty:
-                st.dataframe(st.session_state["dw_results_df"], hide_index=True, width="stretch")
-            if "dw_trades_df" in st.session_state and not st.session_state["dw_trades_df"].empty:
-                st.markdown('<div class="lq-section-header"><span class="lq-section-title">📋 Date-Wise Trade Details</span></div>', unsafe_allow_html=True)
-                st.dataframe(st.session_state["dw_trades_df"], hide_index=True, width="stretch")
+            if st.session_state.get("dw_rows"):
+                st.dataframe(pd.DataFrame(st.session_state["dw_rows"]), hide_index=True, width="stretch")
+            elif run_dw:
+                st.info("No CE or PE entries found in the selected date range.")
 
     if active_mode == "REAL":
-        st.markdown('<div class="lq-section-header"><span class="lq-section-title">📘 Live DhanHQ Order Book</span></div>', unsafe_allow_html=True)
         book = order_book(dhan_client_id, dhan_access_token)
         if book:
             st.dataframe(pd.DataFrame(book), hide_index=True, width="stretch")
-        else:
-            st.info("No orders in your DhanHQ order book today.")
 
 
-render_dashboard()
+render_scanner()
