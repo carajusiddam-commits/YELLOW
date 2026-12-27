@@ -11,15 +11,12 @@ YELLOW_TIMEFRAME_MINUTES = 2
 
 @dataclass(frozen=True)
 class Rules:
-    lot_size: int = 65  # NIFTY = 65, SENSEX = 20 (auto-selected in UI)
+    lot_size: int = 65
     risk_per_trade: float = 2500.0
-    target_amount: float = 10000.0  # Pine Script LEO target: entry + (targetAmount / qty)
-    use_target_amount: bool = True
-    rr_steps_max: int = 10  # Pine Script Yellow Candle targets 2R..10R (T1..T9)
-    price_min: float = 120.0  # Strike range 120 to 150
+    price_min: float = 120.0
     price_max: float = 150.0
-    max_yellow_range_pct: float = 10.0  # ((high - low) / high) * 100 <= 10%
-    max_sl_pct: float = 10.0
+    max_yellow_range_pct: float = 10.0
+    max_sl_pct: float = 15.0
     require_green_trigger: bool = True
     max_ce_per_day: int = 1
     max_pe_per_day: int = 1
@@ -43,7 +40,16 @@ class YellowSetup:
     low: float
     range_pts: float
     range_pct: float
-    wick_side: str  # "LOWER WICK ONLY" | "UPPER WICK ONLY" | "WICKLESS"
+    wick_side: str
+
+
+@dataclass
+class TargetLevel:
+    label: str       # T1 .. T9
+    r_multiple: int  # 2R .. 10R
+    price: float
+    profit: float
+    reached: bool
 
 
 @dataclass
@@ -56,12 +62,14 @@ class Trade:
     entry_time: datetime
     entry: float
     stop: float
-    target: float
-    t1_2r: float
+    risk_pts: float
     lots: int
     qty: int
-    risk_rupees: float
-    status: str = "OPEN"
+    actual_risk: float
+    purchase_value: float
+    targets: List[TargetLevel]
+    highest_reached_label: str
+    status: str = "OPEN AT EOD"
     exit_time: Optional[datetime] = None
     exit_price: Optional[float] = None
     pnl: float = 0.0
@@ -121,7 +129,7 @@ def group_2m_candles(candles: List[Candle], tf_minutes: int = YELLOW_TIMEFRAME_M
 def evaluate_yellow_candle(c: Candle, rules: Rules) -> Optional[YellowSetup]:
     """Pine Script Yellow Candle check:
     - Single-sided wick (not both upper & lower wick present)
-    - ((high - low) / high) * 100 <= max_yellow_range_pct (default 10%)
+    - ((high - low) / high) * 100 <= max_yellow_range_pct
     """
     mt = rules.mintick
     o_t = to_ticks(c.open, mt)
@@ -135,7 +143,6 @@ def evaluate_yellow_candle(c: Candle, rules: Rules) -> Optional[YellowSetup]:
     has_upper_wick = h_t > max(o_t, c_t)
     has_lower_wick = l_t < min(o_t, c_t)
 
-    # Disqualify candles with wicks on both sides
     if has_upper_wick and has_lower_wick:
         return None
 
@@ -160,18 +167,44 @@ def evaluate_yellow_candle(c: Candle, rules: Rules) -> Optional[YellowSetup]:
     )
 
 
-def find_first_yellow_candle(bars_2m: List[Candle], rules: Rules) -> Optional[Tuple[int, YellowSetup]]:
-    """Finds the first qualifying Yellow Candle in the 120-150 price range on 2m bars."""
+def find_first_yellow_candle(
+    bars_2m: List[Candle],
+    rules: Rules,
+    ignore_price_range: bool = False,
+) -> Optional[Tuple[int, YellowSetup]]:
+    """Finds the first qualifying Yellow Candle on 2m bars."""
     for idx, bar in enumerate(bars_2m):
-        in_price_range = (rules.price_min - EPS <= bar.close <= rules.price_max + EPS) or (
-            rules.price_min - EPS <= bar.high <= rules.price_max + EPS
-        )
-        if not in_price_range:
-            continue
+        if not ignore_price_range:
+            in_range = (rules.price_min - EPS <= bar.close <= rules.price_max + EPS) or (
+                rules.price_min - EPS <= bar.high <= rules.price_max + EPS
+            )
+            if not in_range:
+                continue
         setup = evaluate_yellow_candle(bar, rules)
         if setup is not None:
             return idx, setup
     return None
+
+
+def build_t1_to_t9_targets(entry: float, risk_pts: float, qty: int, bars_after: List[Candle]) -> List[TargetLevel]:
+    """Builds Pine Script T1/2R through T9/10R target ladder and checks which targets were hit."""
+    levels: List[TargetLevel] = []
+    max_high_after = max((b.high for b in bars_after), default=entry)
+    for r in range(2, 11):  # 2R..10R => T1..T9
+        t_idx = r - 1
+        t_price = round(entry + r * risk_pts, 2)
+        t_profit = round(qty * (t_price - entry), 2)
+        reached = max_high_after >= t_price - EPS
+        levels.append(
+            TargetLevel(
+                label=f"T{t_idx}",
+                r_multiple=r,
+                price=t_price,
+                profit=t_profit,
+                reached=reached,
+            )
+        )
+    return levels
 
 
 def run_strike_yellow_2m(
@@ -179,19 +212,20 @@ def run_strike_yellow_2m(
     rules: Rules,
     strike: str,
     side: str,
+    ignore_price_range: bool = False,
 ) -> Tuple[Optional[YellowSetup], Optional[Trade]]:
-    """Runs 2m Yellow Candle logic for one strike & one day (at most 1 entry per strike/day).
+    """Evaluates Yellow Candle on 2m candles (max 1 entry per strike/day).
     Entry candle is above entry (high > entry) and below is exit (low < stop).
     """
     bars_2m = group_2m_candles(candles, YELLOW_TIMEFRAME_MINUTES)
-    found = find_first_yellow_candle(bars_2m, rules)
+    found = find_first_yellow_candle(bars_2m, rules, ignore_price_range=ignore_price_range)
     if not found:
         return None, None
 
     yc_idx, yc = found
     entry_price = round(yc.high, 2)
     sl_price = round(yc.low, 2)
-    risk_pts = entry_price - sl_price
+    risk_pts = round(entry_price - sl_price, 2)
 
     if risk_pts <= EPS:
         return yc, None
@@ -200,26 +234,24 @@ def run_strike_yellow_2m(
     if sl_pct > rules.max_sl_pct + EPS:
         return yc, None
 
-    if not (rules.price_min - EPS <= entry_price <= rules.price_max + EPS):
+    if not ignore_price_range and not (rules.price_min - EPS <= entry_price <= rules.price_max + EPS):
         return yc, None
 
-    # Pine Script position sizing: lots = max(1, round((risk_per_trade / risk_pts) / lot_size))
     lots = max(1, int(math.floor((rules.risk_per_trade / risk_pts) / rules.lot_size + 0.5)))
     qty = lots * rules.lot_size
     actual_risk = round(risk_pts * qty, 2)
-    t1_2r = round(entry_price + 2.0 * risk_pts, 2)
-
-    if rules.use_target_amount:
-        target_price = round(entry_price + (rules.target_amount / qty), 2)
-    else:
-        target_price = t1_2r
+    purchase_value = round(entry_price * qty, 2)
 
     for idx in range(yc_idx + 1, len(bars_2m)):
         bar = bars_2m[idx]
         green_ok = (not rules.require_green_trigger) or (bar.close > bar.open + EPS)
 
-        # Trigger when a subsequent 2m candle trades above entry (and is green if required)
         if bar.high > entry_price + EPS and green_ok:
+            subsequent = bars_2m[idx + 1 :]
+            targets = build_t1_to_t9_targets(entry_price, risk_pts, qty, subsequent)
+            reached_targets = [t for t in targets if t.reached]
+            highest_t = reached_targets[-1] if reached_targets else None
+
             trade = Trade(
                 trade_date=bar.time.date(),
                 strike=strike,
@@ -229,27 +261,32 @@ def run_strike_yellow_2m(
                 entry_time=bar.time,
                 entry=entry_price,
                 stop=sl_price,
-                target=target_price,
-                t1_2r=t1_2r,
+                risk_pts=risk_pts,
                 lots=lots,
                 qty=qty,
-                risk_rupees=actual_risk,
+                actual_risk=actual_risk,
+                purchase_value=purchase_value,
+                targets=targets,
+                highest_reached_label=f"{highest_t.label} ({highest_t.r_multiple}R)" if highest_t else "NONE",
             )
 
-            # Evaluate subsequent 2m bars: below is exit (SL hit) or target hit
-            for later in bars_2m[idx + 1 :]:
+            # Below SL is exit (SL hit); otherwise highest reached target or EOD close
+            sl_hit_bar: Optional[Candle] = None
+            for later in subsequent:
                 if later.low < sl_price - EPS:
-                    trade.status = "SL HIT"
-                    trade.exit_time = later.time
-                    trade.exit_price = sl_price
-                    trade.pnl = round((sl_price - entry_price) * qty, 2)
+                    sl_hit_bar = later
                     break
-                if later.high >= target_price - EPS:
-                    trade.status = "TARGET HIT"
-                    trade.exit_time = later.time
-                    trade.exit_price = target_price
-                    trade.pnl = round((target_price - entry_price) * qty, 2)
-                    break
+
+            if sl_hit_bar is not None and not highest_t:
+                trade.status = "SL HIT"
+                trade.exit_time = sl_hit_bar.time
+                trade.exit_price = sl_price
+                trade.pnl = round((sl_price - entry_price) * qty, 2)
+            elif highest_t is not None:
+                trade.status = f"HIT {highest_t.label} ({highest_t.r_multiple}R)"
+                trade.exit_time = bars_2m[-1].time
+                trade.exit_price = highest_t.price
+                trade.pnl = highest_t.profit
             else:
                 trade.status = "OPEN AT EOD"
                 trade.exit_time = bars_2m[-1].time
@@ -274,7 +311,11 @@ def scan_day_ce_pe(
         bars_2m = group_2m_candles(candles, YELLOW_TIMEFRAME_MINUTES)
         yc, trade = run_strike_yellow_2m(candles, rules, strike=label, side=side)
         ltp = round(bars_2m[-1].close, 2) if bars_2m else 0.0
-        in_120_150 = rules.price_min - EPS <= ltp <= rules.price_max + EPS
+        in_range = rules.price_min - EPS <= ltp <= rules.price_max + EPS
+
+        t1_val = trade.targets[0].price if trade else "-"
+        t3_val = trade.targets[2].price if trade else "-"
+        t9_val = trade.targets[-1].price if trade else "-"
 
         scanner_rows.append(
             {
@@ -282,11 +323,13 @@ def scan_day_ce_pe(
                 "Side": side,
                 "2m Bars": len(bars_2m),
                 "LTP (₹)": ltp,
-                "In 120–150": "YES" if in_120_150 else "NO",
+                "In Range": "YES" if in_range else "NO",
                 "Yellow 2m": yc.candle_time.strftime("%H:%M") if yc else "-",
                 "Entry": trade.entry if trade else (round(yc.high, 2) if yc else "-"),
                 "SL (Below=Exit)": trade.stop if trade else (round(yc.low, 2) if yc else "-"),
-                "Target": trade.target if trade else "-",
+                "T1 (2R)": t1_val,
+                "T3 (4R)": t3_val,
+                "T9 (10R)": t9_val,
                 "Status": trade.status if trade else ("YELLOW FOUND" if yc else "NO SETUP"),
                 "P&L (₹)": trade.pnl if trade else 0.0,
             }
@@ -309,11 +352,13 @@ def scan_day_ce_pe(
     return selected, scanner_rows
 
 
-def generate_multi_day_120_150_sample(
+def generate_multi_day_sample(
     num_days: int,
+    price_min: float,
+    price_max: float,
     seed: int = 2026,
 ) -> Dict[date, Dict[str, Tuple[str, List[Candle]]]]:
-    """Generates multi-day 1m option candles with strikes priced inside the 120-150 range."""
+    """Generates multi-day 1m CE & PE option candles in the selected strike range."""
     end_dt = date(2026, 12, 24)
     dates: List[date] = []
     cur = end_dt
@@ -323,11 +368,15 @@ def generate_multi_day_120_150_sample(
         cur -= timedelta(days=1)
     dates.reverse()
 
+    mid_px = round((price_min + price_max) / 2.0, 2)
+    low_band = round(price_min + (price_max - price_min) * 0.25, 2)
+    high_band = round(price_min + (price_max - price_min) * 0.75, 2)
+
     strike_specs = [
-        ("NIFTY 29 DEC 24600 CE", "CE", 134.0),
-        ("NIFTY 29 DEC 24650 CE", "CE", 125.0),
-        ("NIFTY 29 DEC 24400 PE", "PE", 138.0),
-        ("NIFTY 29 DEC 24350 PE", "PE", 127.0),
+        ("NIFTY 29 DEC 24600 CE", "CE", mid_px),
+        ("NIFTY 29 DEC 24650 CE", "CE", low_band),
+        ("NIFTY 29 DEC 24400 PE", "PE", high_band),
+        ("NIFTY 29 DEC 24350 PE", "PE", low_band),
     ]
 
     all_days: Dict[date, Dict[str, Tuple[str, List[Candle]]]] = {}
@@ -337,33 +386,31 @@ def generate_multi_day_120_150_sample(
         day_map: Dict[str, Tuple[str, List[Candle]]] = {}
 
         for s_idx, (label, side, base_px) in enumerate(strike_specs):
-            px = round(base_px + rng.uniform(-2.0, 2.0), 2)
+            px = round(min(price_max - 1.0, max(price_min + 1.0, base_px)), 2)
             bars: List[Candle] = []
 
-            # Plant a clean single-sided wick Yellow Candle around 09:21-09:23 (mins 6-7)
             yc_start_m = 6 + (s_idx % 2) * 4
-            yc_low = round(max(121.0, px - 2.2), 2)
-            yc_high = round(min(148.0, yc_low + 4.2), 2)  # ~3.1% range (<= 10%)
+            yc_low = round(max(price_min + 0.5, px - 2.0), 2)
+            yc_high = round(min(price_max - 0.5, yc_low + 3.8), 2)
 
-            for m in range(180):  # 09:15 to 12:15
+            for m in range(180):
                 ts = day_start + timedelta(minutes=m)
                 if m == yc_start_m:
-                    o, l, h, c = yc_low, yc_low, yc_high, yc_high  # Lower wick / wickless style
+                    o, l, h, c = yc_low, yc_low, yc_high, yc_high
                 elif m == yc_start_m + 1:
                     o, l, h, c = yc_high, yc_high, yc_high, yc_high
                 elif m == yc_start_m + 2:
-                    # Green trigger bar breaking above yc_high
                     o = yc_high
-                    l = round(yc_high - 0.3, 2)
-                    h = round(yc_high + 6.5, 2)
-                    c = round(yc_high + 5.8, 2)
+                    l = round(yc_high - 0.2, 2)
+                    h = round(min(price_max, yc_high + 7.5), 2)
+                    c = round(min(price_max, yc_high + 6.8), 2)
                     px = c
                 else:
-                    drift = rng.uniform(-1.4, 1.5)
-                    o = round(min(149.0, max(121.0, px)), 2)
-                    c = round(min(149.5, max(120.5, o + drift)), 2)
-                    h = round(max(o, c) + rng.uniform(0.3, 1.8), 2)
-                    l = round(min(o, c) - rng.uniform(0.3, 1.8), 2)
+                    drift = rng.uniform(-1.2, 1.4)
+                    o = round(min(price_max - 0.2, max(price_min + 0.2, px)), 2)
+                    c = round(min(price_max - 0.2, max(price_min + 0.2, o + drift)), 2)
+                    h = round(min(price_max, max(o, c) + rng.uniform(0.3, 1.5)), 2)
+                    l = round(max(price_min, min(o, c) - rng.uniform(0.3, 1.5)), 2)
                     px = c
 
                 bars.append(Candle(time=ts, open=o, high=h, low=l, close=c))
@@ -377,13 +424,13 @@ def generate_multi_day_120_150_sample(
 
 def main() -> None:
     st.set_page_config(
-        page_title="BUSINESSMAN — Yellow Candle 2M (120–150 | 1 CE + 1 PE)",
+        page_title="BUSINESSMAN — Yellow Candle 2M (T1–T9 Targets | 1 CE + 1 PE)",
         page_icon="🦁",
         layout="wide",
     )
 
     st.title("BUSINESSMAN — Yellow Candle Scanner (2-Min | ₹120–₹150 | Max 1 CE + 1 PE/Day)")
-    st.caption("Entry candle above entry • Below is exit • Previous Day Yellow Candle + Date-Wise Scanner")
+    st.caption("Entry candle above entry • Below is exit • Full T1–T9 (2R–10R) targets • Previous Day Yellow Candle + Date-Wise Scanner")
 
     with st.sidebar:
         st.header("1. Instrument & Strike Range")
@@ -397,11 +444,9 @@ def main() -> None:
         st.selectbox("Candle Timeframe", ["2 Min (Locked)"], index=0, disabled=True)
         st.text_input("Daily Entry Limit", value="Max 2 Entries/Day (1 CE + 1 PE)", disabled=True)
 
-        risk_per_trade = float(st.number_input("Risk Per Trade (₹)", min_value=100.0, max_value=500000.0, value=2500.0, step=100.0))
-        use_target_amt = st.checkbox("Use Target Profit (₹) Formula (Else 2R)", value=True)
-        target_amount = float(st.number_input("Target Profit (₹)", min_value=500.0, max_value=1000000.0, value=10000.0, step=500.0))
+        risk_per_trade = float(st.number_input("Risk Budget (₹)", min_value=100.0, max_value=500000.0, value=2500.0, step=100.0))
         max_yc_range_pct = float(st.number_input("Max Yellow Candle Size %", min_value=0.5, max_value=50.0, value=10.0, step=0.5))
-        max_sl_pct = float(st.number_input("Max SL %", min_value=0.5, max_value=50.0, value=10.0, step=0.5))
+        max_sl_pct = float(st.number_input("Max SL %", min_value=0.5, max_value=50.0, value=15.0, step=0.5))
         req_green = st.checkbox("Require Green Trigger Candle", value=True)
 
         st.header("3. Date-Wise & History")
@@ -411,8 +456,6 @@ def main() -> None:
     rules = Rules(
         lot_size=lot_size,
         risk_per_trade=risk_per_trade,
-        target_amount=target_amount,
-        use_target_amount=use_target_amt,
         price_min=price_min,
         price_max=price_max,
         max_yellow_range_pct=max_yc_range_pct,
@@ -424,7 +467,12 @@ def main() -> None:
         mintick=0.05,
     )
 
-    multi_day_map = generate_multi_day_120_150_sample(num_days=num_days, seed=seed)
+    multi_day_map = generate_multi_day_sample(
+        num_days=num_days,
+        price_min=price_min,
+        price_max=price_max,
+        seed=seed,
+    )
     sorted_dates_asc = sorted(multi_day_map.keys())
     sorted_dates_desc = list(reversed(sorted_dates_asc))
 
@@ -438,10 +486,10 @@ def main() -> None:
     sel_idx_asc = sorted_dates_asc.index(selected_date)
     prev_date: Optional[date] = sorted_dates_asc[sel_idx_asc - 1] if sel_idx_asc > 0 else None
 
-    # --- Previous Day's Yellow Candle Lookup ---
-    st.subheader("Previous Day's Yellow Candle (2-Min | ₹120–₹150)")
+    # --- Previous Day's Yellow Candle ---
+    st.subheader("Previous Day's Yellow Candle (2-Min)")
     if prev_date is None:
-        st.info("No earlier trading day in the selected window before this date.")
+        st.info("No previous trading day in the selected range before this date.")
     else:
         prev_rows = []
         for label, (side, candles) in multi_day_map[prev_date].items():
@@ -454,10 +502,10 @@ def main() -> None:
                         "Prev Date": prev_date.strftime("%Y-%m-%d"),
                         "Strike": label,
                         "Side": side,
-                        "Yellow 2m Time": yc.candle_time.strftime("%H:%M"),
-                        "Wick Type": yc.wick_side,
-                        "Yellow High (Entry)": yc.high,
-                        "Yellow Low (SL)": yc.low,
+                        "Yellow 2m": yc.candle_time.strftime("%H:%M"),
+                        "Wick": yc.wick_side,
+                        "Entry (High)": yc.high,
+                        "SL (Low)": yc.low,
                         "Range (pts)": yc.range_pts,
                         "Range (%)": f"{yc.range_pct:.2f}%",
                     }
@@ -467,7 +515,7 @@ def main() -> None:
         else:
             st.info(f"No Yellow Candle found on {prev_date.strftime('%Y-%m-%d')} in ₹{price_min:.0f}–₹{price_max:.0f}.")
 
-    # --- Date-Wise Scanner Across All Days ---
+    # --- Date-Wise Scanner ---
     date_wise_rows = []
     selected_trades: List[Trade] = []
     selected_scanner: List[dict] = []
@@ -482,8 +530,10 @@ def main() -> None:
             {
                 "Date": d.strftime("%Y-%m-%d (%a)"),
                 "CE Entry": f"{ce_t.strike} @ {ce_t.entry} (SL {ce_t.stop})" if ce_t else "NO CE ENTRY",
+                "CE Highest Tgt": ce_t.highest_reached_label if ce_t else "-",
                 "CE P&L (₹)": ce_t.pnl if ce_t else 0.0,
                 "PE Entry": f"{pe_t.strike} @ {pe_t.entry} (SL {pe_t.stop})" if pe_t else "NO PE ENTRY",
+                "PE Highest Tgt": pe_t.highest_reached_label if pe_t else "-",
                 "PE P&L (₹)": pe_t.pnl if pe_t else 0.0,
                 "Entries (Max 2)": len(trades_d),
                 "Day P&L (₹)": day_pnl,
@@ -504,61 +554,38 @@ def main() -> None:
     m3.metric("PE Entries Today", f"{pe_taken} / 1")
     m4.metric("Selected Day P&L", f"₹{sel_pnl:,.2f}")
 
-    # --- Selected Day CE & PE Trades ---
-    st.subheader(f"Selected Day Trades (Max 1 CE + 1 PE) — {selected_date.strftime('%Y-%m-%d')}")
-    col_ce, col_pe = st.columns(2)
+    # --- Selected Day CE & PE Trades + T1–T9 Targets ---
+    st.subheader(f"Selected Day Trades (Max 1 CE + 1 PE) & T1–T9 Targets — {selected_date.strftime('%Y-%m-%d')}")
+    if not selected_trades:
+        st.info("No Yellow Candle breakout trades triggered on this date.")
+    else:
+        for tr in selected_trades:
+            with st.expander(
+                f"{tr.side} | {tr.strike} | Entry {tr.entry:.2f} | SL {tr.stop:.2f} | Lots {tr.lots} ({tr.qty} Qty) | Risk ₹{tr.actual_risk:,.2f} | {tr.status}",
+                expanded=True,
+            ):
+                st.write(
+                    f"**Yellow 2m:** {tr.yellow_time.strftime('%H:%M')} • "
+                    f"**Entry 2m:** {tr.entry_time.strftime('%H:%M')} • "
+                    f"**Risk/Pt:** {tr.risk_pts:.2f} • "
+                    f"**Purchase Value:** ₹{tr.purchase_value:,.2f} • "
+                    f"**Highest Target Reached:** {tr.highest_reached_label}"
+                )
+                t_rows = [
+                    {
+                        "Target": tl.label,
+                        "R Multiple": f"{tl.r_multiple}R",
+                        "Target Price (₹)": tl.price,
+                        "Target Profit (₹)": f"+₹{tl.profit:,.2f}",
+                        "Reached": "YES" if tl.reached else "NO",
+                    }
+                    for tl in tr.targets
+                ]
+                st.dataframe(t_rows, use_container_width=True)
 
-    with col_ce:
-        st.markdown("#### CE Side (Max 1)")
-        ce_list = [
-            {
-                "Strike": t.strike,
-                "Yellow 2m": t.yellow_time.strftime("%H:%M"),
-                "Entry Time": t.entry_time.strftime("%H:%M"),
-                "Entry": t.entry,
-                "SL (Exit <)": t.stop,
-                "Target": t.target,
-                "Lots": t.lots,
-                "Qty": t.qty,
-                "Status": t.status,
-                "P&L (₹)": t.pnl,
-            }
-            for t in selected_trades
-            if t.side == "CE"
-        ]
-        if ce_list:
-            st.dataframe(ce_list, use_container_width=True)
-        else:
-            st.info("No CE trade triggered on this date.")
-
-    with col_pe:
-        st.markdown("#### PE Side (Max 1)")
-        pe_list = [
-            {
-                "Strike": t.strike,
-                "Yellow 2m": t.yellow_time.strftime("%H:%M"),
-                "Entry Time": t.entry_time.strftime("%H:%M"),
-                "Entry": t.entry,
-                "SL (Exit <)": t.stop,
-                "Target": t.target,
-                "Lots": t.lots,
-                "Qty": t.qty,
-                "Status": t.status,
-                "P&L (₹)": t.pnl,
-            }
-            for t in selected_trades
-            if t.side == "PE"
-        ]
-        if pe_list:
-            st.dataframe(pe_list, use_container_width=True)
-        else:
-            st.info("No PE trade triggered on this date.")
-
-    # --- Date-Wise Scanner Table ---
     st.subheader("Date-Wise Scanner (CE + PE)")
     st.dataframe(date_wise_rows, use_container_width=True)
 
-    # --- Full Strike Scanner for Selected Date ---
     st.subheader(f"Strike Scanner (2-Min | ₹{price_min:.0f}–₹{price_max:.0f}) — {selected_date.strftime('%Y-%m-%d')}")
     st.dataframe(selected_scanner, use_container_width=True)
 
