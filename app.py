@@ -645,7 +645,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Fixed ₹15,000 Target + Daily Loss Cap)
+# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Single Entry Per Strike + Fixed ₹15k Target)
 # =============================================================================
 EPS = 1e-9
 
@@ -666,6 +666,7 @@ class Rules:
     target_amount: float = DEFAULT_TARGET_AMOUNT
     max_profit_amount: float = DEFAULT_MAX_PROFIT_AMOUNT
     max_daily_loss: float = DEFAULT_MAX_DAILY_LOSS
+    max_entries_per_strike: int = 1
     price_min: float = 125.0
     price_max: float = 150.0
     max_yellow_range_pct: float = 10.0
@@ -902,6 +903,7 @@ def run_strike(
     if risk_pts <= EPS:
         return []
 
+    max_entries_limit = max(1, int(getattr(rules, "max_entries_per_strike", 1)))
     max_profit_cap = get_max_profit_cap(rules)
     effective_target_amt = round(min(float(getattr(rules, "target_amount", DEFAULT_TARGET_AMOUNT)), max_profit_cap), 2)
 
@@ -933,23 +935,16 @@ def run_strike(
 
     trades: list[Trade] = []
     trade_open = False
-    armed = True
-    bars_since_exit = 999999
     current_trade: Trade | None = None
     active_sl = sl_price
 
     for bar in eval_bars:
         entered_on_this_bar = False
-        if not trade_open:
-            bars_since_exit += 1
-            if not armed and bars_since_exit >= max(1, int(rules.cooldown_candles)) and bar.low < entry_price - EPS:
-                armed = True
-
+        if not trade_open and len(trades) < max_entries_limit:
             green_ok = (not rules.require_green) or (bar.close > bar.open + EPS)
-            if armed and green_ok and bar.high > entry_price + EPS:
+            if green_ok and bar.high >= entry_price - EPS:
                 trade_open = True
                 entered_on_this_bar = True
-                armed = False
                 active_sl = sl_price
                 current_trade = Trade(
                     strike=strike,
@@ -996,9 +991,8 @@ def run_strike(
                 current_trade.status = "TARGET HIT"
                 current_trade.highest_r_label = "TARGET"
                 trade_open = False
-                armed = False
-                bars_since_exit = 0
                 current_trade = None
+                break
 
             elif bar.low <= active_sl + EPS:
                 current_trade.exit_time = bar.time
@@ -1012,9 +1006,8 @@ def run_strike(
                     current_trade.status = "SL HIT"
                     current_trade.pnl = round(-actual_sl_risk, 2)
                 trade_open = False
-                armed = False
-                bars_since_exit = 0
                 current_trade = None
+                break
             else:
                 raw_pnl = (bar.close - entry_price) * qty
                 capped_pnl = _cap_profit_val(min(fixed_target_amt, raw_pnl), max_profit_cap)
@@ -1097,7 +1090,7 @@ def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
                 entry_key = (found[0].entry_time, yc.candle_time, label)
                 if best_ce_key is None or entry_key < best_ce_key:
                     best_ce_key = entry_key
-                    best_ce = found
+                    best_ce = found[:1]
             elif fallback_ce_key is None or setup_key < fallback_ce_key:
                 fallback_ce_key = setup_key
                 fallback_ce = [
@@ -1124,7 +1117,7 @@ def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
                 entry_key = (found[0].entry_time, yc.candle_time, label)
                 if best_pe_key is None or entry_key < best_pe_key:
                     best_pe_key = entry_key
-                    best_pe = found
+                    best_pe = found[:1]
             elif fallback_pe_key is None or setup_key < fallback_pe_key:
                 fallback_pe_key = setup_key
                 fallback_pe = [
@@ -1149,8 +1142,7 @@ def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
 
     chosen_ce = best_ce if best_ce else fallback_ce
     chosen_pe = best_pe if best_pe else fallback_pe
-    combined = _apply_daily_loss_guardrail(chosen_ce + chosen_pe, float(getattr(rules, "max_daily_loss", DEFAULT_MAX_DAILY_LOSS)))
-    return combined
+    return _apply_daily_loss_guardrail(chosen_ce + chosen_pe, float(getattr(rules, "max_daily_loss", DEFAULT_MAX_DAILY_LOSS)))
 
 
 # =============================================================================
@@ -1905,6 +1897,7 @@ with st.sidebar:
         max_sl_pct = st.number_input("Max SL %", min_value=0.5, max_value=50.0, value=15.0, step=0.5)
         max_wait_candles = st.number_input("Max Candles After Yellow Candle", min_value=1, max_value=30, value=12)
         require_green = st.checkbox("Require Green Trigger Candle", value=False)
+        max_entries_per_strike = st.number_input("Max Entries Per Strike", min_value=1, max_value=10, value=1, step=1)
         max_ce_per_day = st.number_input("Max CE Entries / Day", min_value=1, max_value=50, value=MAX_CE_PER_DAY, step=1)
         max_pe_per_day = st.number_input("Max PE Entries / Day", min_value=1, max_value=50, value=MAX_PE_PER_DAY, step=1)
         max_trades_per_day = st.number_input("Max Total Entries / Day", min_value=1, max_value=100, value=MAX_TRADES_PER_DAY, step=1)
@@ -1960,7 +1953,7 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.55"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v3.2.0 &nbsp;|&nbsp; Yellow Candle Terminal</div>
+        <div class="lq-sb-ver">v3.3.0 &nbsp;|&nbsp; Yellow Candle Terminal</div>
         """,
         unsafe_allow_html=True,
     )
@@ -1968,6 +1961,7 @@ with st.sidebar:
 rule_values = dict(
     risk_per_trade=float(risk_per_trade),
     max_daily_loss=float(max_daily_loss),
+    max_entries_per_strike=int(max_entries_per_strike),
     max_entry_amount=float(max_entry_amount),
     target_amount=float(target_amount),
     max_profit_amount=float(max_profit_amount),
