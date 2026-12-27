@@ -43,7 +43,7 @@ DEFAULT_TRUEIP_PROXY = "http://u1587_7f881963:ywlbWyRzOvlS4Jq8@ipv6-mumbai.truei
 MAX_CE_PER_DAY = 20
 MAX_PE_PER_DAY = 20
 MAX_TRADES_PER_DAY = 40
-DEFAULT_MAX_ENTRY_AMOUNT = 10000.0
+DEFAULT_MAX_ENTRY_AMOUNT = 50000.0
 DEFAULT_TARGET_AMOUNT = 10000.0
 DEFAULT_MAX_PROFIT_AMOUNT = 10000.0
 DEFAULT_TRAIL_TRIGGER_PROFIT = 5000.0
@@ -112,10 +112,10 @@ HERO_HTML = """
 <div class="lq-hero">
   <div class="badge">🟡 YELLOW CANDLE • INSTITUTIONAL ALGO SUITE</div>
   <div class="headline">TRADE SMARTER.<span>TRADE WITH DISCIPLINE.</span></div>
-  <div class="tagline">Daily CE &amp; PE Fixed Strikes (₹125–₹150). Max ₹10k Entry &amp; Fixed ₹10k Target.</div>
+  <div class="tagline">Daily CE &amp; PE Fixed Strikes (₹125–₹150). Risk-Sized Lots &amp; Fixed ₹10k Target.</div>
   <div class="chips">
     <div class="signal"><span class="bull">▲ DAILY CE + PE</span> • Range ₹125–₹150</div>
-    <div class="signal"><span class="bear">▼ MAX ₹10K ENTRY</span> • Target ₹10,000 Fixed</div>
+    <div class="signal"><span class="bear">▼ RISK LOT SIZING</span> • Target ₹10,000 Fixed</div>
   </div>
   <div class="principles">
     <div class="principle"><small>PRINCIPLE 01</small><b>Trade Less.</b></div>
@@ -644,7 +644,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Max ₹10k Entry, Max Profit ₹10k Only)
+# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Fixed Lot Sizing & Profit/SL Math)
 # =============================================================================
 EPS = 1e-9
 
@@ -687,7 +687,7 @@ class Rules:
 
 
 def get_max_profit_cap(rules: Rules) -> float:
-    return round(float(getattr(rules, "max_profit_amount", getattr(rules, "target_amount", DEFAULT_MAX_PROFIT_AMOUNT))), 2)
+    return round(float(getattr(rules, "max_profit_amount", DEFAULT_MAX_PROFIT_AMOUNT)), 2)
 
 
 def _cap_profit_val(val: float, max_profit: float) -> float:
@@ -757,8 +757,13 @@ class Trade:
 
     def full_entry_row(self, live_ltp: float | None = None) -> dict:
         display_pnl = self.pnl
-        if self.status == "OPEN" and live_ltp is not None and live_ltp > 0 and not self.trail_locked:
-            display_pnl = round((live_ltp - self.entry) * self.qty, 2)
+        if self.status in ("OPEN", "OPEN AT EOD") and live_ltp is not None and live_ltp > 0:
+            raw_live = (live_ltp - self.entry) * self.qty
+            capped_live = _cap_profit_val(min(self.max_profit_cap, raw_live), self.max_profit_cap)
+            if self.trail_locked:
+                display_pnl = _cap_profit_val(max(self.max_booked_profit, capped_live), self.max_profit_cap)
+            else:
+                display_pnl = capped_live
         if display_pnl > self.max_profit_cap:
             display_pnl = round(self.max_profit_cap, 2)
         r_tag = f" ({self.highest_hit_r}R)" if self.highest_hit_r >= 2 else ""
@@ -836,14 +841,21 @@ def compute_pine_yc_sizing(
     target_amount: float = DEFAULT_TARGET_AMOUNT,
     mintick: float = 0.05,
 ) -> tuple[int, int, float, float, float]:
+    """
+    Calculates Lots and Qty from Risk Budget / (SL Points * Lot Size),
+    then applies Max Entry Value cap only if set (> 0) and exceeded.
+    Returns: (lots, qty, actual_sl_risk, purchase_value, fixed_target_price)
+    """
     unit = max(1, int(lot_size))
     risk_pts = max(mintick, round(entry_price - sl_price, 2))
-    raw_qty = risk_budget / max(EPS, risk_pts)
-    lots = max(1, int((raw_qty / unit) + 0.5))
+    risk_per_lot = max(EPS, risk_pts * unit)
+    lots = max(1, int((max(0.0, risk_budget) / risk_per_lot) + 0.5))
 
     if max_entry_amount > 0 and entry_price > 0:
-        max_lots_by_capital = max(1, int(max_entry_amount // max(EPS, entry_price * unit)))
-        lots = min(lots, max_lots_by_capital)
+        cost_per_lot = entry_price * unit
+        if cost_per_lot <= max_entry_amount + EPS:
+            max_lots_by_capital = max(1, int(max_entry_amount // cost_per_lot))
+            lots = min(lots, max_lots_by_capital)
 
     qty = lots * unit
     actual_sl_risk = round(qty * risk_pts, 2)
@@ -906,7 +918,7 @@ def run_strike(
         mintick=rules.mintick,
     )
 
-    fixed_target_amt = effective_target_amt
+    fixed_target_amt = round(min(effective_target_amt, (fixed_target_price - entry_price) * qty), 2)
     trail_trigger_amt = float(getattr(rules, "trail_trigger_profit", DEFAULT_TRAIL_TRIGGER_PROFIT))
     trail_lock_amt = min(max_profit_cap, float(getattr(rules, "trail_lock_profit", DEFAULT_TRAIL_LOCK_PROFIT)))
     trail_sl_price = round(entry_price + (trail_lock_amt / max(1, qty)), 2)
@@ -1023,7 +1035,7 @@ def run_strike(
             locked_prof = _cap_profit_val(max(trail_lock_amt, capped_pnl), max_profit_cap)
             current_trade.max_booked_profit = _cap_profit_val(max(current_trade.max_booked_profit, trail_lock_amt), max_profit_cap)
             current_trade.pnl = locked_prof
-            current_trade.status = "TARGET HIT"
+            current_trade.status = "TRAIL LOCK HIT"
         else:
             current_trade.pnl = capped_pnl
             current_trade.status = (
@@ -1875,7 +1887,7 @@ with st.sidebar:
         max_trades_per_day = st.number_input("Max Total Entries / Day", min_value=1, max_value=100, value=MAX_TRADES_PER_DAY, step=1)
         cooldown_candles = st.number_input("Cooling Period (bars) After Exit", min_value=0, max_value=30, value=5)
         risk_per_trade = st.number_input("Risk Budget Per Trade (₹)", value=2500, step=500)
-        max_entry_amount = st.number_input("Max Entry Value Per Trade (₹)", min_value=500.0, value=DEFAULT_MAX_ENTRY_AMOUNT, step=500.0)
+        max_entry_amount = st.number_input("Max Entry Value Per Trade (₹)", min_value=500.0, value=DEFAULT_MAX_ENTRY_AMOUNT, step=1000.0)
         target_amount = st.number_input("Fixed Target Profit (₹)", min_value=500.0, value=DEFAULT_TARGET_AMOUNT, step=500.0)
         max_profit_amount = st.number_input("Max Profit Cap (₹)", min_value=500.0, value=DEFAULT_MAX_PROFIT_AMOUNT, step=500.0)
         use_touch_fall_fast_sl = st.checkbox("Touch & Fall-Down Fast SL", value=True)
@@ -1979,7 +1991,7 @@ st.markdown(
     <div class="lq-header">
         <div>
             <p class="lq-title">YELLOW CANDLE SCANNER 🟡</p>
-            <p class="lq-subtitle">DAILY CE + PE FIXED STRIKES • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • MAX ₹{max_entry_amount:,.0f} ENTRY • MAX PROFIT ₹{max_profit_amount:,.0f}</p>
+            <p class="lq-subtitle">DAILY CE + PE FIXED STRIKES • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • RISK ₹{risk_per_trade:,.0f} • MAX PROFIT ₹{max_profit_amount:,.0f}</p>
         </div>
         <div class="lq-badges-row">
             <span class="lq-pill {mode_color}">{mode_label}</span>
