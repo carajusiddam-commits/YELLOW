@@ -1,45 +1,28 @@
+import os
+import time as pytime
 from datetime import datetime, time as dtime
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+import requests
 import streamlit as st
 
 IST = ZoneInfo("Asia/Kolkata")
 
-# ==============================================================================
-# 1. PAGE CONFIG & CLEAN LOW-CLUTTER STYLING
-# ==============================================================================
 st.set_page_config(
-    page_title="YELLOW CANDLE (2M ONLY) — T1 to T10 Dashboard",
-    page_icon="🕯️",
+    page_title="CE & PE ₹100–₹130 Live Strike Scanner",
+    page_icon="🎯",
     layout="wide",
 )
 
 st.markdown(
     """
     <style>
-        .block-container {padding-top: 1.2rem; padding-bottom: 1.5rem;}
-        .yc-card {
-            border: 1px solid #2b313e;
-            border-radius: 10px;
-            padding: 14px 16px;
-            background: #121620;
-            margin-bottom: 12px;
-        }
-        .badge-ok {
-            background: #133824; color: #4ade80;
-            padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
-        }
-        .badge-wait {
-            background: #332912; color: #facc15;
-            padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
-        }
-        .badge-off {
-            background: #2a181d; color: #f87171;
-            padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
-        }
+        .block-container {padding-top: 1.1rem; padding-bottom: 1.4rem;}
+        .sig-buy {color: #22c55e; font-weight: 700;}
+        .sig-watch {color: #eab308; font-weight: 600;}
     </style>
     """,
     unsafe_allow_html=True,
@@ -47,440 +30,314 @@ st.markdown(
 
 
 # ==============================================================================
-# 2. HELPERS: LOT SIZE, 2-MINUTE CANDLE GATE & YELLOW CANDLE FILTER
+# 1. INSTRUMENT & LOT CONFIG
 # ==============================================================================
-def get_lot_size(instrument_mode: str, symbol: str) -> Tuple[str, int]:
-    sym = symbol.upper()
-    if instrument_mode == "Sensex":
-        return "SENSEX (manual)", 20
-    if instrument_mode == "Nifty":
-        return "NIFTY (manual)", 65
-    if "SENSEX" in sym or "BSX" in sym:
-        return "SENSEX", 20
-    if "NIFTY" in sym and not any(k in sym for k in ["BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT"]):
-        return "NIFTY", 65
-    return "NIFTY (default)", 65
+UNDERLYINGS: Dict[str, Dict] = {
+    "NIFTY": {"scrip": 13, "seg": "IDX_I", "lot": 65, "spot_base": 24650.0, "step": 50},
+    "SENSEX": {"scrip": 51, "seg": "IDX_I", "lot": 20, "spot_base": 81200.0, "step": 100},
+}
 
 
-def validate_two_minute_bars(df: pd.DataFrame, timeframe_label: str) -> Tuple[bool, str]:
-    """Strictly requires 2-minute (120s) candles for the Yellow Candle strategy."""
-    tf_norm = timeframe_label.strip().lower().replace(" ", "")
-    label_is_2m = tf_norm in {"2", "2m", "2min", "2mins", "2minute", "2minutes"}
-
-    if not label_is_2m:
-        return False, f"Blocked: Selected timeframe is '{timeframe_label}' (Yellow Candle requires 2min only)"
-
-    if df is None or len(df) < 2 or "timestamp" not in df.columns:
-        return True, "2-Min Mode Active (awaiting multi-bar timestamps)"
-
-    ts = pd.to_datetime(df["timestamp"])
-    deltas_sec = ts.diff().dropna().dt.total_seconds()
-    if len(deltas_sec) == 0:
-        return True, "2-Min Mode Active"
-
-    median_sec = float(deltas_sec.median())
-    if 115.0 <= median_sec <= 125.0:
-        return True, f"2-Min Confirmed ({int(median_sec)}s bars)"
-    return False, f"Blocked: Data bar spacing is {int(median_sec)}s (Yellow Candle requires 120s / 2min bars)"
-
-
-def in_session(ts_ist: datetime, start_t: dtime = dtime(9, 15), end_t: dtime = dtime(15, 30)) -> bool:
-    t = ts_ist.time()
-    return start_t <= t <= end_t
-
-
-def check_yellow_candle(o: float, h: float, l: float, c: float, max_range_pct: float) -> Tuple[bool, float]:
-    """First one-sided wick candle with range <= max_range_pct of high."""
-    if h <= l or h <= 0:
-        return False, 0.0
-    range_pct = ((h - l) / h) * 100.0
-    has_upper_wick = h > max(o, c)
-    has_lower_wick = l < min(o, c)
-    one_sided_wick = not (has_upper_wick and has_lower_wick)
-    within_max_size = range_pct <= max_range_pct
-    return (one_sided_wick and within_max_size), range_pct
-
-
-# ==============================================================================
-# 3. YELLOW CANDLE (2M ONLY) ENGINE — ENTRY, SL & TARGETS T1 TO T10
-# ==============================================================================
-def run_yellow_candle_only(
-    df: pd.DataFrame,
-    is_2m_valid: bool,
-    lot_size: int,
-    risk_amount: float,
-    max_range_pct: float = 10.0,
-    step_one_target_at_a_time: bool = True,
-) -> Dict:
-    """
-    Targets T1..T10 map to R multiples 2R..11R above Entry (Yellow Candle High):
-      T1 = +2R, T2 = +3R, ..., T10 = +11R
-    """
-    events: List[Dict] = []
-    all_10_targets: List[Dict] = []
-
-    if not is_2m_valid:
-        return {
-            "status": "BLOCKED (2MIN CANDLE ONLY)",
-            "found": False,
-            "candle_time": None,
-            "range_pct": None,
-            "entry": None,
-            "sl": None,
-            "risk_pts": None,
-            "lots": 0,
-            "qty": 0,
-            "actual_risk": 0.0,
-            "buy_value": 0.0,
-            "trade_open": False,
-            "entries": 0,
-            "highest_t": 0,
-            "sl_hits": 0,
-            "net_pnl": 0.0,
-            "all_targets": all_10_targets,
-            "displayed_targets": all_10_targets,
-            "events": events,
-        }
-
-    if df is None or df.empty:
-        return {
-            "status": "WAITING FOR 2M CANDLES",
-            "found": False,
-            "candle_time": None,
-            "range_pct": None,
-            "entry": None,
-            "sl": None,
-            "risk_pts": None,
-            "lots": 0,
-            "qty": 0,
-            "actual_risk": 0.0,
-            "buy_value": 0.0,
-            "trade_open": False,
-            "entries": 0,
-            "highest_t": 0,
-            "sl_hits": 0,
-            "net_pnl": 0.0,
-            "all_targets": all_10_targets,
-            "displayed_targets": all_10_targets,
-            "events": events,
-        }
-
-    current_day = None
-    selected = False
-    candle_time_str: Optional[str] = None
-    selected_range_pct: Optional[float] = None
-    entry_price: Optional[float] = None
-    sl_price: Optional[float] = None
-    risk_pts = 0.0
-    lots = 0
-    qty = 0
-    actual_risk = 0.0
-    buy_value = 0.0
-
-    trade_open = False
-    armed = True
-    entry_count = 0
-    highest_hit_t = 0  # 0..10 (T1..T10)
-    sl_hit_count = 0
-    net_pnl = 0.0
-
-    for _, row in df.iterrows():
-        ts = pd.to_datetime(row["timestamp"])
-        ts_ist = ts.tz_convert(IST) if ts.tzinfo else ts.replace(tzinfo=IST)
-        day_key = ts_ist.date()
-
-        if current_day != day_key:
-            current_day = day_key
-            selected = False
-            candle_time_str = None
-            selected_range_pct = None
-            entry_price = None
-            sl_price = None
-            risk_pts = 0.0
-            lots = 0
-            qty = 0
-            actual_risk = 0.0
-            buy_value = 0.0
-            trade_open = False
-            armed = True
-            entry_count = 0
-            highest_hit_t = 0
-
-        if not in_session(ts_ist):
-            continue
-
-        o = float(row["open"])
-        h = float(row["high"])
-        l = float(row["low"])
-        c = float(row["close"])
-
-        # 1. Select first valid Yellow Candle on 2m bars
-        if not selected:
-            is_yc, rng_pct = check_yellow_candle(o, h, l, c, max_range_pct=max_range_pct)
-            if is_yc and (h - l) > 0:
-                selected = True
-                candle_time_str = ts_ist.strftime("%H:%M")
-                selected_range_pct = rng_pct
-                entry_price = h
-                sl_price = l
-                risk_pts = entry_price - sl_price
-                lots = max(1, int(np.floor((risk_amount / risk_pts) / lot_size + 0.5)))
-                qty = lots * lot_size
-                actual_risk = qty * risk_pts
-                buy_value = qty * entry_price
-                armed = True
-
-                events.append({
-                    "time": candle_time_str,
-                    "type": "YELLOW CANDLE",
-                    "price": round(entry_price, 2),
-                    "pnl": 0.0,
-                    "details": f"Range {rng_pct:.2f}% (<= {max_range_pct:.1f}%) | Entry {entry_price:.2f} | SL {sl_price:.2f} | Qty {qty}",
-                })
-            continue
-
-        # 2. Trigger breakout above Yellow Candle High
-        if not trade_open and armed and h > entry_price:
-            trade_open = True
-            armed = False
-            entry_count += 1
-            events.append({
-                "time": ts_ist.strftime("%H:%M"),
-                "type": "BUY BREAKOUT",
-                "price": round(entry_price, 2),
-                "pnl": 0.0,
-                "details": f"Entry #{entry_count} triggered above {entry_price:.2f} | SL {sl_price:.2f}",
-            })
-
-        # 3. Track Targets T1..T10 and Stop Loss
-        if trade_open:
-            for t_idx in range(1, 11):
-                r_mult = t_idx + 1  # T1=2R ... T10=11R
-                tgt_px = entry_price + r_mult * risk_pts
-                if h >= tgt_px and t_idx > highest_hit_t:
-                    highest_hit_t = t_idx
-                    step_profit = qty * risk_pts
-                    net_pnl += step_profit
-                    events.append({
-                        "time": ts_ist.strftime("%H:%M"),
-                        "type": f"T{t_idx} HIT ({r_mult}R)",
-                        "price": round(tgt_px, 2),
-                        "pnl": round(step_profit, 2),
-                        "details": f"Target T{t_idx} reached (+₹{step_profit:,.0f})",
-                    })
-
-            if l < sl_price:
-                sl_hit_count += 1
-                net_pnl -= actual_risk
-                trade_open = False
-                armed = False
-                events.append({
-                    "time": ts_ist.strftime("%H:%M"),
-                    "type": "SL HIT",
-                    "price": round(sl_price, 2),
-                    "pnl": round(-actual_risk, 2),
-                    "details": f"Stopped below Yellow Candle Low (-₹{actual_risk:,.0f})",
-                })
-        elif not armed and l < entry_price:
-            armed = True
-
-    # Build T1..T10 table
-    if selected and risk_pts > 0 and entry_price is not None:
-        for t_idx in range(1, 11):
-            r_mult = t_idx + 1
-            tgt_px = entry_price + r_mult * risk_pts
-            cum_profit = qty * (tgt_px - entry_price)
-            is_hit = t_idx <= highest_hit_t
-            is_next = t_idx == min(10, highest_hit_t + 1)
-            all_10_targets.append({
-                "Target": f"T{t_idx}",
-                "R-Multiple": f"{r_mult}R",
-                "Target Price": round(tgt_px, 2),
-                "Pts Above Entry": round(tgt_px - entry_price, 2),
-                "Profit (₹)": round(cum_profit, 2),
-                "Status": "HIT" if is_hit else ("NEXT TARGET" if is_next else "PENDING"),
-            })
-
-    if step_one_target_at_a_time and all_10_targets:
-        next_t_num = min(10, highest_hit_t + 1)
-        displayed_targets = [row for row in all_10_targets if row["Target"] == f"T{next_t_num}"]
-    else:
-        displayed_targets = all_10_targets
-
-    if not selected:
-        status_txt = "SCANNING 2M FOR YELLOW CANDLE"
-    elif highest_hit_t == 10:
-        status_txt = "ALL 10 TARGETS (T1–T10) HIT"
-    elif trade_open:
-        status_txt = f"ACTIVE TRADE — Watching T{min(10, highest_hit_t + 1)}"
-    else:
-        status_txt = f"YELLOW CANDLE READY ({candle_time_str})"
-
-    return {
-        "status": status_txt,
-        "found": selected,
-        "candle_time": candle_time_str,
-        "range_pct": selected_range_pct,
-        "entry": entry_price,
-        "sl": sl_price,
-        "risk_pts": risk_pts if selected else None,
-        "lots": lots,
-        "qty": qty,
-        "actual_risk": actual_risk,
-        "buy_value": buy_value,
-        "trade_open": trade_open,
-        "entries": entry_count,
-        "highest_t": highest_hit_t,
-        "sl_hits": sl_hit_count,
-        "net_pnl": net_pnl,
-        "all_targets": all_10_targets,
-        "displayed_targets": displayed_targets,
-        "events": events,
+def fetch_dhan_expiry_list(client_id: str, access_token: str, underlying_scrip: int, underlying_seg: str) -> List[str]:
+    url = "https://api.dhan.co/v2/optionchain/expirylist"
+    headers = {
+        "Content-Type": "application/json",
+        "client-id": client_id.strip(),
+        "access-token": access_token.strip(),
     }
+    payload = {"UnderlyingScrip": underlying_scrip, "UnderlyingSeg": underlying_seg}
+    resp = requests.post(url, headers=headers, json=payload, timeout=10)
+    resp.raise_for_status()
+    data = resp.json()
+    return data.get("data", []) if isinstance(data, dict) else []
+
+
+def fetch_dhan_option_chain(
+    client_id: str,
+    access_token: str,
+    underlying_scrip: int,
+    underlying_seg: str,
+    expiry: str,
+) -> Dict:
+    url = "https://api.dhan.co/v2/optionchain"
+    headers = {
+        "Content-Type": "application/json",
+        "client-id": client_id.strip(),
+        "access-token": access_token.strip(),
+    }
+    payload = {
+        "UnderlyingScrip": underlying_scrip,
+        "UnderlyingSeg": underlying_seg,
+        "Expiry": expiry,
+    }
+    resp = requests.post(url, headers=headers, json=payload, timeout=10)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def build_mock_chain(index_name: str, min_prem: float, max_prem: float) -> Tuple[float, Dict]:
+    """Generates realistic CE & PE option chain strikes around ₹100–₹130 for off-market testing."""
+    cfg = UNDERLYINGS[index_name]
+    spot = cfg["spot_base"]
+    step = cfg["step"]
+    atm = round(spot / step) * step
+
+    oc: Dict[str, Dict] = {}
+    # Put strikes near ATM-2..ATM+4 for CE ₹100-130, and ATM-4..ATM+2 for PE ₹100-130
+    for k in range(-6, 7):
+        strike = atm + k * step
+        ce_ltp = round(max(15.0, 118.0 - k * 14.0 + np.sin(k) * 4.0), 2)
+        pe_ltp = round(max(15.0, 116.0 + k * 14.0 + np.cos(k) * 4.0), 2)
+
+        oc[f"{strike:.6f}"] = {
+            "ce": {
+                "security_id": 50000 + strike,
+                "last_price": ce_ltp,
+                "oi": int(180000 + abs(k) * 45000),
+                "volume": int(420000 - abs(k) * 35000),
+                "implied_volatility": 13.8,
+                "greeks": {"delta": round(max(0.15, min(0.85, 0.50 - k * 0.06)), 2)},
+            },
+            "pe": {
+                "security_id": 70000 + strike,
+                "last_price": pe_ltp,
+                "oi": int(195000 + abs(k) * 40000),
+                "volume": int(390000 - abs(k) * 30000),
+                "implied_volatility": 14.1,
+                "greeks": {"delta": round(-max(0.15, min(0.85, 0.50 + k * 0.06)), 2)},
+            },
+        }
+    return spot, {"data": {"last_price": spot, "oc": oc}}
 
 
 # ==============================================================================
-# 4. SAMPLE 2-MINUTE DATA GENERATOR
+# 2. STRIKE FILTER (₹100–₹130) & ENTRY SIGNAL EVALUATION
 # ==============================================================================
-def build_sample_2m_candles(symbol: str, seed: int = 101) -> pd.DataFrame:
-    rng = np.random.default_rng(seed)
-    today_ist = datetime.now(IST).date()
-    start_dt = datetime.combine(today_ist, dtime(9, 15), tzinfo=IST)
-    idx_2m = pd.date_range(start=start_dt, periods=120, freq="2min")
+def scan_side(
+    oc_map: Dict,
+    side_key: str,  # "ce" or "pe"
+    min_ltp: float,
+    max_ltp: float,
+    min_oi: int,
+    lot_size: int,
+    risk_per_trade: float,
+    sl_points: float,
+    ref_high_store: Dict[str, float],
+    triggered_store: Dict[str, bool],
+) -> List[Dict]:
+    rows: List[Dict] = []
+    for strike_str, legs in oc_map.items():
+        leg = legs.get(side_key)
+        if not isinstance(leg, dict):
+            continue
 
-    price = 24600.0 if "NIFTY" in symbol.upper() else 81000.0
-    rows = []
+        ltp = float(leg.get("last_price") or 0.0)
+        oi = int(leg.get("oi") or 0)
+        vol = int(leg.get("volume") or 0)
+        sec_id = leg.get("security_id")
+        delta = ((leg.get("greeks") or {}).get("delta"))
 
-    for i, ts in enumerate(idx_2m):
-        o = price
-        if i == 2:
-            # Valid 2m Yellow Candle: bullish body, lower wick only, ~2.2% range
-            l = o * 0.978
-            c = o + abs(rng.normal(8.0, 2.0))
-            h = c
+        if not (min_ltp <= ltp <= max_ltp):
+            continue
+        if oi < min_oi:
+            continue
+
+        strike_val = float(strike_str)
+        tag_key = f"{side_key.upper()}_{int(strike_val)}"
+
+        # Reference breakout level: first seen/high threshold + small buffer
+        if tag_key not in ref_high_store:
+            ref_high_store[tag_key] = round(ltp + 1.5, 2)
         else:
-            step = rng.normal(3.5, 10.0)
-            c = max(10.0, o + step)
-            h = max(o, c) + abs(rng.normal(5.0, 3.0))
-            l = min(o, c) - abs(rng.normal(4.0, 2.5))
+            # Slowly trail reference upward only before trigger so breakout requires fresh push
+            if not triggered_store.get(tag_key, False) and ltp < ref_high_store[tag_key]:
+                ref_high_store[tag_key] = round(min(ref_high_store[tag_key], ltp + 1.5), 2)
 
-        price = c
+        breakout_lvl = ref_high_store[tag_key]
+        is_entry = ltp >= breakout_lvl
+        if is_entry:
+            triggered_store[tag_key] = True
+
+        eff_sl_pts = max(1.0, sl_points)
+        lots = max(1, int(round((risk_per_trade / eff_sl_pts) / lot_size)))
+        qty = lots * lot_size
+        sl_price = round(ltp - eff_sl_pts, 2)
+        t1_price = round(ltp + eff_sl_pts * 2.0, 2)
+
         rows.append({
-            "timestamp": ts,
-            "open": round(o, 2),
-            "high": round(h, 2),
-            "low": round(l, 2),
-            "close": round(c, 2),
+            "Side": side_key.upper(),
+            "Strike": int(strike_val),
+            "SecID": sec_id,
+            "LTP (₹)": round(ltp, 2),
+            "Trigger ≥ (₹)": breakout_lvl,
+            "Signal": "🟢 BUY ENTRY" if is_entry else "🟡 WATCH",
+            "SL (₹)": sl_price,
+            "T1 1:2 (₹)": t1_price,
+            "Lots (Qty)": f"{lots} ({qty})",
+            "Delta": delta,
+            "OI": oi,
+            "Volume": vol,
         })
 
-    return pd.DataFrame(rows)
+    rows.sort(key=lambda r: r["Strike"])
+    return rows
 
 
 # ==============================================================================
-# 5. SIDEBAR CONTROLS
+# 3. SESSION STATE & SIDEBAR CONTROLS
 # ==============================================================================
+if "ref_high_store" not in st.session_state:
+    st.session_state.ref_high_store = {}
+if "triggered_store" not in st.session_state:
+    st.session_state.triggered_store = {}
+if "signal_log" not in st.session_state:
+    st.session_state.signal_log = []
+
 with st.sidebar:
-    st.header("🕯️ Yellow Candle (2M) Settings")
-    symbol = st.text_input("Symbol", value="NIFTY50")
-    inst_mode = st.selectbox("Instrument", ["Auto (by chart symbol)", "Nifty", "Sensex"], index=0)
-    inst_label, lot_size = get_lot_size(inst_mode, symbol)
-    st.caption(f"Instrument: **{inst_label}** | Lot Size: **{lot_size}**")
+    st.header("🎯 Scanner Settings (Step 1: Scan Only)")
+    st.caption("Auto-order execution is **OFF** while validating live signals.")
 
-    timeframe_sel = st.selectbox(
-        "Candle Timeframe",
-        ["2min", "1min", "3min", "5min", "15min"],
-        index=0,
-        help="Yellow Candle runs ONLY on 2min candles.",
-    )
+    index_choice = st.selectbox("Underlying Index", ["NIFTY", "SENSEX"], index=0)
+    cfg = UNDERLYINGS[index_choice]
+    lot_size = cfg["lot"]
+
+    st.subheader("Premium Range Filter")
+    min_prem = st.number_input("Min Premium (₹)", min_value=10.0, max_value=500.0, value=100.0, step=5.0)
+    max_prem = st.number_input("Max Premium (₹)", min_value=10.0, max_value=500.0, value=130.0, step=5.0)
+    min_oi = st.number_input("Min Open Interest (OI)", min_value=0, max_value=10000000, value=25000, step=5000)
+
+    st.subheader("Risk Preview (Display Only)")
+    risk_per_trade = st.number_input("Risk Per Trade (₹)", min_value=500.0, max_value=100000.0, value=2500.0, step=500.0)
+    sl_points = st.number_input("SL Buffer (Points)", min_value=1.0, max_value=100.0, value=12.0, step=1.0)
 
     st.divider()
-    risk_amount = st.number_input("Risk Amount (₹)", min_value=500.0, max_value=200000.0, value=2500.0, step=500.0)
-    max_range_pct = st.number_input("Max Yellow Candle Size %", min_value=0.5, max_value=25.0, value=10.0, step=0.5)
-    step_one_target = st.toggle("Step 1 Target at a Time (Off = Show All T1–T10)", value=False)
-    show_all_10_table = st.toggle("Always Show Full T1–T10 Table", value=True)
+    st.subheader("DhanHQ Live Data")
+    use_live_dhan = st.toggle("Use DhanHQ Live Option Chain", value=False)
+    client_id = st.text_input("Dhan Client ID", value=os.getenv("DHAN_CLIENT_ID", ""), type="default")
+    access_token = st.text_input("Dhan Access Token", value=os.getenv("DHAN_ACCESS_TOKEN", ""), type="password")
 
-    uploaded_csv = st.file_uploader("Upload 2-Min OHLC CSV (optional)", type=["csv"])
+    expiry_input = st.text_input("Expiry Date (YYYY-MM-DD)", value="")
+    if use_live_dhan and client_id and access_token and st.button("Fetch Expiry List"):
+        try:
+            exp_list = fetch_dhan_expiry_list(client_id, access_token, cfg["scrip"], cfg["seg"])
+            st.success(f"Expiries: {', '.join(exp_list[:6])}")
+        except Exception as exc:
+            st.error(f"Expiry fetch failed: {exc}")
 
-if uploaded_csv is not None:
-    df = pd.read_csv(uploaded_csv)
-    if "timestamp" not in df.columns and "date" in df.columns:
-        df["timestamp"] = df["date"]
-    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    auto_refresh = st.toggle("Auto-Refresh Live Scan", value=False)
+    refresh_sec = st.slider("Refresh Interval (sec)", min_value=3, max_value=30, value=5)
+
+
+# ==============================================================================
+# 4. FETCH CHAIN & RUN CE + PE SCANNER
+# ==============================================================================
+now_ist = datetime.now(IST)
+st.title("🎯 Daily CE & PE ₹100–₹130 Strike Scanner")
+st.caption(
+    f"Index: **{index_choice}** (Lot: **{lot_size}**) | Range: **₹{min_prem:.0f} – ₹{max_prem:.0f}** | "
+    f"IST Time: **{now_ist.strftime('%d %b %Y %H:%M:%S')}** | Mode: **SCANNER ONLY (NO AUTO-TRADE)**"
+)
+
+spot_price = cfg["spot_base"]
+oc_data: Dict = {}
+fetch_error: str = ""
+
+if use_live_dhan:
+    if not client_id or not access_token or not expiry_input:
+        fetch_error = "Enter Dhan Client ID, Access Token, and Expiry (YYYY-MM-DD) in the sidebar to pull live option chain."
+    else:
+        try:
+            raw = fetch_dhan_option_chain(client_id, access_token, cfg["scrip"], cfg["seg"], expiry_input)
+            d_obj = raw.get("data") or {}
+            spot_price = float(d_obj.get("last_price") or cfg["spot_base"])
+            oc_data = d_obj.get("oc") or {}
+        except Exception as exc:
+            fetch_error = f"Dhan Option Chain error: {exc}"
 else:
-    df = build_sample_2m_candles(symbol)
+    spot_price, mock_raw = build_mock_chain(index_choice, min_prem, max_prem)
+    oc_data = mock_raw["data"]["oc"]
 
-is_2m_valid, tf_status_msg = validate_two_minute_bars(df, timeframe_sel)
+if fetch_error:
+    st.warning(fetch_error)
 
-res = run_yellow_candle_only(
-    df=df,
-    is_2m_valid=is_2m_valid,
+ce_rows = scan_side(
+    oc_map=oc_data,
+    side_key="ce",
+    min_ltp=min_prem,
+    max_ltp=max_prem,
+    min_oi=min_oi,
     lot_size=lot_size,
-    risk_amount=risk_amount,
-    max_range_pct=max_range_pct,
-    step_one_target_at_a_time=step_one_target,
+    risk_per_trade=risk_per_trade,
+    sl_points=sl_points,
+    ref_high_store=st.session_state.ref_high_store,
+    triggered_store=st.session_state.triggered_store,
 )
 
-# ==============================================================================
-# 6. MAIN DASHBOARD — ENTRY, SL & TARGETS T1 TO T10
-# ==============================================================================
-st.title("🕯️ YELLOW CANDLE Strategy (2-Minute Candles Only)")
-badge_html = (
-    '<span class="badge-ok">2M CANDLE ONLY — ACTIVE</span>'
-    if is_2m_valid
-    else '<span class="badge-off">NOT 2M — BLOCKED</span>'
+pe_rows = scan_side(
+    oc_map=oc_data,
+    side_key="pe",
+    min_ltp=min_prem,
+    max_ltp=max_prem,
+    min_oi=min_oi,
+    lot_size=lot_size,
+    risk_per_trade=risk_per_trade,
+    sl_points=sl_points,
+    ref_high_store=st.session_state.ref_high_store,
+    triggered_store=st.session_state.triggered_store,
 )
-st.markdown(f"**Status:** `{res['status']}` &nbsp; {badge_html}", unsafe_allow_html=True)
-st.caption(f"Symbol: **{symbol}** | {tf_status_msg} | Session: **09:15–15:30 IST**")
 
-if not is_2m_valid:
-    st.warning(
-        "Yellow Candle strategy is strictly restricted to **2-minute (`2min`)** candles. "
-        "Switch **Candle Timeframe** in the sidebar to **`2min`** (and use 2-minute OHLC bars) to run it."
-    )
+# Record newly triggered signals in log
+logged_keys = {item["Key"] for item in st.session_state.signal_log}
+for r in ce_rows + pe_rows:
+    if "BUY ENTRY" in r["Signal"]:
+        k = f"{now_ist.strftime('%H:%M:%S')}_{r['Side']}_{r['Strike']}"
+        if k not in logged_keys:
+            st.session_state.signal_log.insert(0, {
+                "Key": k,
+                "Time": now_ist.strftime("%H:%M:%S"),
+                "Index": index_choice,
+                "Side": r["Side"],
+                "Strike": r["Strike"],
+                "Entry LTP": r["LTP (₹)"],
+                "SL": r["SL (₹)"],
+                "T1 (1:2)": r["T1 1:2 (₹)"],
+                "Lots (Qty)": r["Lots (Qty)"],
+            })
 
-# Entry, SL, Risk & P&L Metrics
-m1, m2, m3, m4, m5, m6 = st.columns(6)
-m1.metric("Yellow Candle", res["candle_time"] if res["found"] else "Not Found")
-m2.metric("Entry (High)", f"{res['entry']:.2f}" if res["entry"] is not None else "—")
-m3.metric("Stop Loss (Low)", f"{res['sl']:.2f}" if res["sl"] is not None else "—")
-m4.metric("Qty (Lots)", f"{res['qty']} ({res['lots']}L)" if res["qty"] > 0 else "—")
-m5.metric("Highest Target", f"T{res['highest_t']}" if res["highest_t"] > 0 else "None")
-m6.metric("Net P&L", f"₹{res['net_pnl']:,.0f}")
+# ==============================================================================
+# 5. DASHBOARD DISPLAY — CE SIDE, PE SIDE & ENTRY SIGNALS
+# ==============================================================================
+m1, m2, m3, m4 = st.columns(4)
+m1.metric(f"{index_choice} Spot", f"{spot_price:,.2f}")
+m2.metric("CE Strikes (₹100–₹130)", str(len(ce_rows)))
+m3.metric("PE Strikes (₹100–₹130)", str(len(pe_rows)))
+active_signals = sum(1 for r in (ce_rows + pe_rows) if "BUY ENTRY" in r["Signal"])
+m4.metric("Live Entry Signals", str(active_signals))
+
+col_ce, col_pe = st.columns(2)
+
+with col_ce:
+    st.subheader("📈 CE Side (₹100 – ₹130)")
+    if ce_rows:
+        st.dataframe(pd.DataFrame(ce_rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("No CE strikes in the selected ₹100–₹130 range matching OI filter.")
+
+with col_pe:
+    st.subheader("📉 PE Side (₹100 – ₹130)")
+    if pe_rows:
+        st.dataframe(pd.DataFrame(pe_rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("No PE strikes in the selected ₹100–₹130 range matching OI filter.")
 
 st.divider()
-
-# Active Setup & Targets T1..T10
-left_col, right_col = st.columns([1.1, 1.9])
-
-with left_col:
-    st.markdown('<div class="yc-card"><h4>📌 Setup Levels</h4>', unsafe_allow_html=True)
-    if res["found"]:
-        st.write(f"- **Yellow Candle Time:** `{res['candle_time']}` (`2min`)")
-        st.write(f"- **Candle Range %:** `{res['range_pct']:.2f}%` (Limit: `<= {max_range_pct:.1f}%`)")
-        st.write(f"- **Entry Price:** `{res['entry']:.2f}`")
-        st.write(f"- **Stop Loss Price:** `{res['sl']:.2f}`")
-        st.write(f"- **Risk / Point:** `{res['risk_pts']:.2f}`")
-        st.write(f"- **Actual SL Risk:** `₹{res['actual_risk']:,.0f}`")
-        st.write(f"- **Position Value:** `₹{res['buy_value']:,.0f}`")
-    else:
-        st.info("No qualifying 2-minute Yellow Candle found yet.")
-    st.markdown("</div>", unsafe_allow_html=True)
-
-with right_col:
-    st.subheader("🎯 Targets T1 to T10")
-    table_rows = res["all_targets"] if show_all_10_table else res["displayed_targets"]
-    if table_rows:
-        st.dataframe(pd.DataFrame(table_rows), use_container_width=True, hide_index=True)
-    else:
-        st.info("Targets T1 through T10 will appear once a 2-minute Yellow Candle is selected.")
-
-# Event Log & Recent Candles
-st.divider()
-st.subheader("📋 Yellow Candle (2M) Signal Log")
-if res["events"]:
-    st.dataframe(pd.DataFrame(res["events"]), use_container_width=True, hide_index=True)
+st.subheader("🚨 Live Entry Signals Log (Scanner Only)")
+if st.session_state.signal_log:
+    log_df = pd.DataFrame(st.session_state.signal_log).drop(columns=["Key"])
+    st.dataframe(log_df, use_container_width=True, hide_index=True)
 else:
-    st.info("No Yellow Candle events recorded yet.")
+    st.info("Watching CE & PE strikes in ₹100–₹130. Entry signals appear here once breakout level is crossed.")
 
-with st.expander("Recent 2-Minute OHLC Candles"):
-    st.dataframe(df.tail(25), use_container_width=True, hide_index=True)
+if auto_refresh:
+    pytime.sleep(refresh_sec)
+    st.rerun()
