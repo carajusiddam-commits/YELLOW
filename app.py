@@ -43,8 +43,8 @@ DEFAULT_TRUEIP_PROXY = "http://u1587_7f881963:ywlbWyRzOvlS4Jq8@ipv6-mumbai.truei
 MAX_CE_PER_DAY = 20
 MAX_PE_PER_DAY = 20
 MAX_TRADES_PER_DAY = 40
-DEFAULT_TRAIL_TRIGGER_PROFIT = 7500.0
-DEFAULT_TRAIL_LOCK_PROFIT = 1500.0
+DEFAULT_TRAIL_TRIGGER_PROFIT = 5000.0
+DEFAULT_TRAIL_LOCK_PROFIT = 3500.0
 DEFAULT_FAST_SL_PROFIT_GATE = 1000.0
 DEFAULT_FAST_SL_MAX_LOSS = 1000.0
 
@@ -721,9 +721,9 @@ class Trade:
 
     @property
     def booked_label(self) -> str:
-        if self.status == "TARGET HIT" or self.highest_hit_r >= 2 or self.max_booked_profit > EPS:
+        if self.status in ("TARGET HIT", "TRAIL LOCK HIT") or self.max_booked_profit > EPS:
             return "TARGET BOOKED"
-        if self.status in ("SL HIT", "FAST SL HIT", "TRAIL LOCK HIT") or self.pnl < -EPS:
+        if self.status in ("SL HIT", "FAST SL HIT") or self.pnl < -EPS:
             return "SL HIT"
         return "OPEN"
 
@@ -741,7 +741,7 @@ class Trade:
 
     def full_entry_row(self, live_ltp: float | None = None) -> dict:
         display_pnl = self.pnl
-        if self.status == "OPEN" and live_ltp is not None and live_ltp > 0 and self.highest_hit_r < 2:
+        if self.status == "OPEN" and live_ltp is not None and live_ltp > 0 and not self.trail_locked:
             display_pnl = round((live_ltp - self.entry) * self.qty, 2)
         r_tag = f" ({self.highest_hit_r}R)" if self.highest_hit_r >= 2 else ""
         entry_time_str = f"{self.entry_time:%H:%M}" if self.entry_no > 0 else "-"
@@ -875,6 +875,11 @@ def run_strike(
         mintick=rules.mintick,
     )
 
+    t9_target_price = round(entry_price + 10.0 * risk_pts, 2)
+    trail_trigger_amt = float(getattr(rules, "trail_trigger_profit", DEFAULT_TRAIL_TRIGGER_PROFIT))
+    trail_lock_amt = float(getattr(rules, "trail_lock_profit", DEFAULT_TRAIL_LOCK_PROFIT))
+    trail_sl_price = round(entry_price + (trail_lock_amt / max(1, qty)), 2)
+
     eval_bars = [
         b for b in candles[yc_idx + 1:]
         if unfinished_from is None or b.time < unfinished_from
@@ -890,6 +895,7 @@ def run_strike(
     armed = True
     bars_since_exit = 999999
     current_trade: Trade | None = None
+    active_sl = sl_price
 
     for bar in eval_bars:
         entered_on_this_bar = False
@@ -903,6 +909,7 @@ def run_strike(
                 trade_open = True
                 entered_on_this_bar = True
                 armed = False
+                active_sl = sl_price
                 current_trade = Trade(
                     strike=strike,
                     side=side,
@@ -910,7 +917,7 @@ def run_strike(
                     yellow_time=yc.candle_time,
                     entry_time=bar.time,
                     entry=entry_price,
-                    stop=sl_price,
+                    stop=active_sl,
                     target=t1_price,
                     lots=lots,
                     qty=qty,
@@ -928,23 +935,42 @@ def run_strike(
             if bar.high > current_trade.max_high:
                 current_trade.max_high = round(bar.high, 2)
 
+            bar_peak_profit = (bar.high - entry_price) * qty
+            if rules.use_trailing_profit_lock and (not current_trade.trail_locked) and bar_peak_profit >= trail_trigger_amt - EPS:
+                current_trade.trail_locked = True
+                active_sl = trail_sl_price
+                current_trade.stop = active_sl
+                current_trade.max_booked_profit = round(max(current_trade.max_booked_profit, trail_lock_amt), 2)
+
             for r_mult in range(2, 11):
                 tgt_lvl = entry_price + r_mult * risk_pts
                 if bar.high >= tgt_lvl - EPS and r_mult > current_trade.highest_hit_r:
                     current_trade.highest_hit_r = r_mult
                     current_trade.target = round(tgt_lvl, 2)
                     current_trade.highest_r_label = f"T{r_mult - 1} ({r_mult}R)"
-                    if r_mult == 10:
-                        current_trade.status = "TARGET HIT"
 
-            if bar.low < sl_price - EPS:
+            if bar.high >= t9_target_price - EPS:
+                t9_profit = round((t9_target_price - entry_price) * qty, 2)
                 current_trade.exit_time = bar.time
-                current_trade.exit_price = round(sl_price, 2)
-                if current_trade.highest_hit_r >= 2:
-                    booked_prof = round(qty * (current_trade.highest_hit_r * risk_pts), 2)
-                    current_trade.max_booked_profit = booked_prof
-                    current_trade.pnl = booked_prof
-                    current_trade.status = "TARGET HIT"
+                current_trade.exit_price = t9_target_price
+                current_trade.max_booked_profit = max(t9_profit, trail_lock_amt if current_trade.trail_locked else 0.0)
+                current_trade.pnl = current_trade.max_booked_profit
+                current_trade.status = "TARGET HIT"
+                current_trade.highest_hit_r = 10
+                current_trade.highest_r_label = "T9 (10R)"
+                trade_open = False
+                armed = False
+                bars_since_exit = 0
+                current_trade = None
+
+            elif bar.low <= active_sl + EPS:
+                current_trade.exit_time = bar.time
+                current_trade.exit_price = round(active_sl, 2)
+                if current_trade.trail_locked:
+                    locked_prof = round(trail_lock_amt, 2)
+                    current_trade.max_booked_profit = max(current_trade.max_booked_profit, locked_prof)
+                    current_trade.pnl = locked_prof
+                    current_trade.status = "TRAIL LOCK HIT"
                 else:
                     current_trade.status = "SL HIT"
                     current_trade.pnl = round(-actual_sl_risk, 2)
@@ -953,10 +979,8 @@ def run_strike(
                 bars_since_exit = 0
                 current_trade = None
             else:
-                if current_trade.highest_hit_r >= 2:
-                    booked_prof = round(qty * (current_trade.highest_hit_r * risk_pts), 2)
-                    current_trade.max_booked_profit = booked_prof
-                    current_trade.pnl = booked_prof
+                if current_trade.trail_locked:
+                    current_trade.pnl = round(max(trail_lock_amt, (bar.close - entry_price) * qty), 2)
                 else:
                     current_trade.pnl = round((bar.close - entry_price) * qty, 2)
 
@@ -964,10 +988,10 @@ def run_strike(
         last_bar = eval_bars[-1]
         current_trade.exit_time = last_bar.time
         current_trade.exit_price = round(last_bar.close, 2)
-        if current_trade.highest_hit_r >= 2:
-            booked_prof = round(qty * (current_trade.highest_hit_r * risk_pts), 2)
-            current_trade.max_booked_profit = booked_prof
-            current_trade.pnl = booked_prof
+        if current_trade.trail_locked:
+            locked_prof = round(max(trail_lock_amt, (last_bar.close - entry_price) * qty), 2)
+            current_trade.max_booked_profit = max(current_trade.max_booked_profit, trail_lock_amt)
+            current_trade.pnl = locked_prof
             current_trade.status = "TARGET HIT"
         else:
             current_trade.pnl = round((last_bar.close - entry_price) * qty, 2)
@@ -1856,7 +1880,7 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.55"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v3.0.8 &nbsp;|&nbsp; Yellow Candle Terminal</div>
+        <div class="lq-sb-ver">v3.0.9 &nbsp;|&nbsp; Yellow Candle Terminal</div>
         """,
         unsafe_allow_html=True,
     )
