@@ -43,6 +43,8 @@ DEFAULT_TRUEIP_PROXY = "http://u1587_7f881963:ywlbWyRzOvlS4Jq8@ipv6-mumbai.truei
 MAX_CE_PER_DAY = 20
 MAX_PE_PER_DAY = 20
 MAX_TRADES_PER_DAY = 40
+DEFAULT_MAX_ENTRY_AMOUNT = 10000.0
+DEFAULT_TARGET_AMOUNT = 10000.0
 DEFAULT_TRAIL_TRIGGER_PROFIT = 5000.0
 DEFAULT_TRAIL_LOCK_PROFIT = 3500.0
 DEFAULT_FAST_SL_PROFIT_GATE = 1000.0
@@ -109,10 +111,10 @@ HERO_HTML = """
 <div class="lq-hero">
   <div class="badge">🟡 YELLOW CANDLE • INSTITUTIONAL ALGO SUITE</div>
   <div class="headline">TRADE SMARTER.<span>TRADE WITH DISCIPLINE.</span></div>
-  <div class="tagline">Daily CE &amp; PE Fixed Strikes (₹125–₹150). Touch Count, Entries &amp; Profit/SL Booked.</div>
+  <div class="tagline">Daily CE &amp; PE Fixed Strikes (₹125–₹150). Max ₹10k Entry &amp; Fixed ₹10k Target.</div>
   <div class="chips">
     <div class="signal"><span class="bull">▲ DAILY CE + PE</span> • Range ₹125–₹150</div>
-    <div class="signal"><span class="bear">▼ T1–T9 TARGETS</span> • Touch &amp; Entry Count</div>
+    <div class="signal"><span class="bear">▼ MAX ₹10K ENTRY</span> • Target ₹10,000 Fixed</div>
   </div>
   <div class="principles">
     <div class="principle"><small>PRINCIPLE 01</small><b>Trade Less.</b></div>
@@ -641,7 +643,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Daily CE & PE Fixed Strikes, 125-150)
+# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Max ₹10k Entry, Fixed ₹10k Target)
 # =============================================================================
 EPS = 1e-9
 
@@ -658,7 +660,8 @@ class Candle(NamedTuple):
 class Rules:
     lot_size: int = 65
     risk_per_trade: float = 2500.0
-    target_amount: float = 10000.0
+    max_entry_amount: float = DEFAULT_MAX_ENTRY_AMOUNT
+    target_amount: float = DEFAULT_TARGET_AMOUNT
     price_min: float = 125.0
     price_max: float = 150.0
     max_yellow_range_pct: float = 10.0
@@ -814,16 +817,24 @@ def compute_pine_yc_sizing(
     sl_price: float,
     risk_budget: float,
     lot_size: int,
+    max_entry_amount: float = DEFAULT_MAX_ENTRY_AMOUNT,
+    target_amount: float = DEFAULT_TARGET_AMOUNT,
     mintick: float = 0.05,
 ) -> tuple[int, int, float, float, float]:
+    unit = max(1, int(lot_size))
     risk_pts = max(mintick, round(entry_price - sl_price, 2))
     raw_qty = risk_budget / max(EPS, risk_pts)
-    lots = max(1, int((raw_qty / max(1, lot_size)) + 0.5))
-    qty = lots * max(1, lot_size)
+    lots = max(1, int((raw_qty / unit) + 0.5))
+
+    if max_entry_amount > 0 and entry_price > 0:
+        max_lots_by_capital = max(1, int(max_entry_amount // max(EPS, entry_price * unit)))
+        lots = min(lots, max_lots_by_capital)
+
+    qty = lots * unit
     actual_sl_risk = round(qty * risk_pts, 2)
     purchase_value = round(qty * entry_price, 2)
-    t1_2r_price = round(entry_price + 2.0 * risk_pts, 2)
-    return lots, qty, actual_sl_risk, purchase_value, t1_2r_price
+    fixed_target_price = round(entry_price + (max(0.0, target_amount) / max(1, qty)), 2)
+    return lots, qty, actual_sl_risk, purchase_value, fixed_target_price
 
 
 def find_first_yellow_in_range(candles: list[Candle], rules: Rules) -> YellowSetup | None:
@@ -867,15 +878,17 @@ def run_strike(
     if risk_pts <= EPS:
         return []
 
-    lots, qty, actual_sl_risk, purchase_value, t1_price = compute_pine_yc_sizing(
+    lots, qty, actual_sl_risk, purchase_value, fixed_target_price = compute_pine_yc_sizing(
         entry_price=entry_price,
         sl_price=sl_price,
         risk_budget=rules.risk_per_trade,
         lot_size=rules.lot_size,
+        max_entry_amount=float(getattr(rules, "max_entry_amount", DEFAULT_MAX_ENTRY_AMOUNT)),
+        target_amount=float(getattr(rules, "target_amount", DEFAULT_TARGET_AMOUNT)),
         mintick=rules.mintick,
     )
 
-    t9_target_price = round(entry_price + 10.0 * risk_pts, 2)
+    fixed_target_amt = round(float(getattr(rules, "target_amount", DEFAULT_TARGET_AMOUNT)), 2)
     trail_trigger_amt = float(getattr(rules, "trail_trigger_profit", DEFAULT_TRAIL_TRIGGER_PROFIT))
     trail_lock_amt = float(getattr(rules, "trail_lock_profit", DEFAULT_TRAIL_LOCK_PROFIT))
     trail_sl_price = round(entry_price + (trail_lock_amt / max(1, qty)), 2)
@@ -918,7 +931,7 @@ def run_strike(
                     entry_time=bar.time,
                     entry=entry_price,
                     stop=active_sl,
-                    target=t1_price,
+                    target=fixed_target_price,
                     lots=lots,
                     qty=qty,
                     entry_no=len(trades) + 1,
@@ -927,7 +940,7 @@ def run_strike(
                     purchase_value=purchase_value,
                     max_high=round(bar.high, 2),
                     status="OPEN",
-                    pnl=round((bar.close - entry_price) * qty, 2),
+                    pnl=round(min(fixed_target_amt, (bar.close - entry_price) * qty), 2),
                 )
                 trades.append(current_trade)
 
@@ -942,22 +955,14 @@ def run_strike(
                 current_trade.stop = active_sl
                 current_trade.max_booked_profit = round(max(current_trade.max_booked_profit, trail_lock_amt), 2)
 
-            for r_mult in range(2, 11):
-                tgt_lvl = entry_price + r_mult * risk_pts
-                if bar.high >= tgt_lvl - EPS and r_mult > current_trade.highest_hit_r:
-                    current_trade.highest_hit_r = r_mult
-                    current_trade.target = round(tgt_lvl, 2)
-                    current_trade.highest_r_label = f"T{r_mult - 1} ({r_mult}R)"
-
-            if bar.high >= t9_target_price - EPS:
-                t9_profit = round((t9_target_price - entry_price) * qty, 2)
+            if bar.high >= fixed_target_price - EPS:
+                booked_cap = round(min(fixed_target_amt, max(trail_lock_amt if current_trade.trail_locked else 0.0, (fixed_target_price - entry_price) * qty)), 2)
                 current_trade.exit_time = bar.time
-                current_trade.exit_price = t9_target_price
-                current_trade.max_booked_profit = max(t9_profit, trail_lock_amt if current_trade.trail_locked else 0.0)
+                current_trade.exit_price = fixed_target_price
+                current_trade.max_booked_profit = max(current_trade.max_booked_profit, booked_cap)
                 current_trade.pnl = current_trade.max_booked_profit
                 current_trade.status = "TARGET HIT"
-                current_trade.highest_hit_r = 10
-                current_trade.highest_r_label = "T9 (10R)"
+                current_trade.highest_r_label = "TARGET"
                 trade_open = False
                 armed = False
                 bars_since_exit = 0
@@ -979,22 +984,26 @@ def run_strike(
                 bars_since_exit = 0
                 current_trade = None
             else:
+                raw_pnl = (bar.close - entry_price) * qty
+                capped_pnl = min(fixed_target_amt, raw_pnl)
                 if current_trade.trail_locked:
-                    current_trade.pnl = round(max(trail_lock_amt, (bar.close - entry_price) * qty), 2)
+                    current_trade.pnl = round(max(trail_lock_amt, capped_pnl), 2)
                 else:
-                    current_trade.pnl = round((bar.close - entry_price) * qty, 2)
+                    current_trade.pnl = round(capped_pnl, 2)
 
     if trade_open and current_trade is not None and eval_bars:
         last_bar = eval_bars[-1]
         current_trade.exit_time = last_bar.time
         current_trade.exit_price = round(last_bar.close, 2)
+        raw_pnl = (last_bar.close - entry_price) * qty
+        capped_pnl = min(fixed_target_amt, raw_pnl)
         if current_trade.trail_locked:
-            locked_prof = round(max(trail_lock_amt, (last_bar.close - entry_price) * qty), 2)
+            locked_prof = round(max(trail_lock_amt, capped_pnl), 2)
             current_trade.max_booked_profit = max(current_trade.max_booked_profit, trail_lock_amt)
             current_trade.pnl = locked_prof
             current_trade.status = "TARGET HIT"
         else:
-            current_trade.pnl = round((last_bar.close - entry_price) * qty, 2)
+            current_trade.pnl = round(capped_pnl, 2)
             current_trade.status = (
                 "OPEN AT EOD"
                 if (last_bar.time.hour >= 15 and last_bar.time.minute >= 25)
@@ -1844,7 +1853,8 @@ with st.sidebar:
         max_trades_per_day = st.number_input("Max Total Entries / Day", min_value=1, max_value=100, value=MAX_TRADES_PER_DAY, step=1)
         cooldown_candles = st.number_input("Cooling Period (bars) After Exit", min_value=0, max_value=30, value=5)
         risk_per_trade = st.number_input("Risk Budget Per Trade (₹)", value=2500, step=500)
-        target_amount = st.number_input("Target Profit (₹)", value=10000, step=500)
+        max_entry_amount = st.number_input("Max Entry Value Per Trade (₹)", min_value=500.0, value=DEFAULT_MAX_ENTRY_AMOUNT, step=500.0)
+        target_amount = st.number_input("Fixed Target Profit (₹)", min_value=500.0, value=DEFAULT_TARGET_AMOUNT, step=500.0)
         use_touch_fall_fast_sl = st.checkbox("Touch & Fall-Down Fast SL", value=True)
         fast_sl_profit_gate = st.number_input("Fast SL Profit Gate (₹)", min_value=100.0, value=DEFAULT_FAST_SL_PROFIT_GATE, step=250.0)
         fast_sl_max_loss = st.number_input("Fast SL Loss Cap (₹)", min_value=100.0, value=DEFAULT_FAST_SL_MAX_LOSS, step=250.0)
@@ -1880,13 +1890,14 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.55"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v3.0.9 &nbsp;|&nbsp; Yellow Candle Terminal</div>
+        <div class="lq-sb-ver">v3.1.0 &nbsp;|&nbsp; Yellow Candle Terminal</div>
         """,
         unsafe_allow_html=True,
     )
 
 rule_values = dict(
     risk_per_trade=float(risk_per_trade),
+    max_entry_amount=float(max_entry_amount),
     target_amount=float(target_amount),
     price_min=float(price_min),
     price_max=float(price_max),
@@ -1944,7 +1955,7 @@ st.markdown(
     <div class="lq-header">
         <div>
             <p class="lq-title">YELLOW CANDLE SCANNER 🟡</p>
-            <p class="lq-subtitle">DAILY CE + PE FIXED STRIKES • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • YC, ENTRY &amp; EXIT TIMINGS</p>
+            <p class="lq-subtitle">DAILY CE + PE FIXED STRIKES • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • MAX ₹{max_entry_amount:,.0f} ENTRY • TARGET ₹{target_amount:,.0f}</p>
         </div>
         <div class="lq-badges-row">
             <span class="lq-pill {mode_color}">{mode_label}</span>
