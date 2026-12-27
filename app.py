@@ -109,9 +109,9 @@ HERO_HTML = """
 <div class="lq-hero">
   <div class="badge">🟡 YELLOW CANDLE • INSTITUTIONAL ALGO SUITE</div>
   <div class="headline">TRADE SMARTER.<span>TRADE WITH DISCIPLINE.</span></div>
-  <div class="tagline">Yellow Candle Breakout. Automated Execution. Capital Protection.</div>
+  <div class="tagline">First Yellow Candle Breakout. Automated Execution. Capital Protection.</div>
   <div class="chips">
-    <div class="signal"><span class="bull">▲ YELLOW HIGH BREAK</span> • 1 CE + 1 PE Max/Day</div>
+    <div class="signal"><span class="bull">▲ 1ST YELLOW HIGH BREAK</span> • 1 CE + 1 PE Strike/Day</div>
     <div class="signal"><span class="bear">▼ BELOW SL EXIT</span> • T1–T9 (2R–10R) Targets</div>
   </div>
   <div class="principles">
@@ -675,7 +675,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. YELLOW CANDLE STRATEGY ENGINE (Single-Sided Wick + Max Range % + T1-T9 + 1 CE/1 PE)
+# 1. YELLOW CANDLE STRATEGY ENGINE (1st Yellow Candle Only + 1 CE & 1 PE Strike/Day + Chart Calc)
 # =============================================================================
 EPS = 1e-9
 
@@ -746,7 +746,9 @@ class Trade:
     target: float
     lots: int
     qty: int
-    tags: str = "YELLOW CANDLE"
+    actual_sl_risk: float = 0.0
+    purchase_value: float = 0.0
+    tags: str = "1ST YELLOW CANDLE"
     status: str = "OPEN"
     exit_time: datetime | None = None
     pnl: float = 0.0
@@ -772,6 +774,8 @@ class Trade:
             "LTP": round(live_ltp, 2) if (live_ltp is not None and live_ltp > 0) else "-",
             "Lots": self.lots,
             "Qty": self.qty,
+            "SL Risk (₹)": round(self.actual_sl_risk, 2),
+            "Buy Val (₹)": round(self.purchase_value, 2),
             "Status": self.status,
             "P&L (₹)": round(display_pnl, 2),
             "Tags": self.tags,
@@ -853,10 +857,11 @@ def _price_tier_ok(entry_price: float, sl_price: float, rules: Rules) -> bool:
 
 def _build_t1_to_t9(entry: float, risk_pts: float, qty: int, subsequent: list[Candle]) -> list[TargetLevel]:
     max_high = max((b.high for b in subsequent), default=entry)
+    r_step = max(0.05, round(risk_pts, 2))
     levels_out: list[TargetLevel] = []
     for r in range(2, 11):  # 2R..10R => T1..T9
-        t_price = round(entry + r * risk_pts, 2)
-        t_profit = round(qty * (t_price - entry), 2)
+        t_price = round(entry + r * r_step, 2)
+        t_profit = round((t_price - entry) * qty, 2)
         levels_out.append(
             TargetLevel(
                 label=f"T{r - 1}",
@@ -867,6 +872,34 @@ def _build_t1_to_t9(entry: float, risk_pts: float, qty: int, subsequent: list[Ca
             )
         )
     return levels_out
+
+
+def compute_chart_sizing(
+    entry_price: float,
+    sl_price: float,
+    risk_budget: float,
+    lot_size: int,
+    subsequent: list[Candle],
+    mintick: float = 0.05,
+) -> tuple[int, int, float, float, float, list[TargetLevel], str]:
+    """Matches chart calculation:
+    - SL points = Entry - SL
+    - Lots = max(1, round(Risk Budget / (SL points * Lot Size)))
+    - Final Quantity = Lots * Lot Size
+    - Actual SL Risk = SL points * Final Quantity
+    - Purchase Value = Entry * Final Quantity
+    - T1 (2R) .. T9 (10R) using step = Entry - SL
+    """
+    sl_pts = max(mintick, round(entry_price - sl_price, 2))
+    lots = max(1, int(round(risk_budget / max(EPS, sl_pts * max(1, lot_size)))))
+    qty = lots * max(1, lot_size)
+    actual_sl_risk = round(sl_pts * qty, 2)
+    purchase_value = round(entry_price * qty, 2)
+    t_ladder = _build_t1_to_t9(entry_price, sl_pts, qty, subsequent)
+    reached = [t for t in t_ladder if t.reached]
+    highest_tgt = f"{reached[-1].label} ({reached[-1].r_multiple}R)" if reached else "NONE"
+    default_target = t_ladder[0].price if t_ladder else round(entry_price + 2 * sl_pts, 2)
+    return lots, qty, actual_sl_risk, purchase_value, default_target, t_ladder, highest_tgt
 
 
 def _append_tag(existing: str, new_tag: str) -> str:
@@ -894,190 +927,154 @@ def run_strike(
     side: str = "",
     unfinished_from: datetime | None = None,
 ) -> list[Trade]:
-    """Yellow Candle strike engine:
-    - Finds single-sided wick Yellow Candle within max_yellow_range_pct & price range
-    - Entry triggers when a subsequent candle trades above Yellow Candle high (entry = yc.high)
-    - Stop Loss = Yellow Candle low (below SL is exit: low < sl_price)
-    - Builds T1..T9 (2R..10R) target ladder and applies risk/trailing/fast-SL controls
+    """Strict rule per strike:
+    - Only the DAY'S FIRST valid Yellow Candle is important; ignore all other Yellow Candles.
+    - Entry is formed ONLY from that first Yellow Candle's high breakout.
     """
     if not candles:
         return []
 
-    trades: list[Trade] = []
-    active_trade: Trade | None = None
-    peak_high = 0.0
-    cooldown_left = 0
-    used_yellow_indices: set[int] = set()
+    first_yc_idx: int | None = None
+    first_yc: YellowSetup | None = None
+    for idx, c in enumerate(candles):
+        in_rng = (rules.price_min - EPS <= c.close <= rules.price_max + EPS) or (
+            rules.price_min - EPS <= c.high <= rules.price_max + EPS
+        )
+        if not in_rng:
+            continue
+        yc = evaluate_yellow_candle(c, rules)
+        if yc is not None:
+            first_yc_idx = idx
+            first_yc = yc
+            break  # ONLY DAY FIRST YELLOW CANDLE
 
-    for i, c in enumerate(candles):
-        if i > 0 and cooldown_left > 0 and active_trade is None:
-            cooldown_left -= 1
+    if first_yc is None or first_yc_idx is None:
+        return []
 
-        if active_trade is not None:
-            peak_high = max(peak_high, c.high)
-            peak_profit = max(0.0, (peak_high - active_trade.entry) * active_trade.qty)
+    entry_price = round(first_yc.high, 2)
+    sl_price = round(first_yc.low, 2)
+    risk_pts = round(entry_price - sl_price, 2)
+    if risk_pts <= EPS:
+        return []
+    sl_pct = (risk_pts / entry_price) * 100.0
+    if sl_pct > rules.max_sl_pct + EPS:
+        return []
+    if not (rules.price_min - EPS <= entry_price <= rules.price_max + EPS):
+        return []
+    if not _price_tier_ok(entry_price, sl_price, rules):
+        return []
 
-            if rules.use_trailing_profit_lock and active_trade.qty > 0:
-                unrealized_high_pnl = (c.high - active_trade.entry) * active_trade.qty
-                if unrealized_high_pnl >= rules.trail_trigger_profit - EPS:
-                    locked_sl = active_trade.entry + (rules.trail_lock_profit / active_trade.qty)
-                    if locked_sl > active_trade.stop + EPS:
-                        active_trade.stop = round(locked_sl, 2)
-                        active_trade.trail_locked = True
-                        active_trade.tags = _append_tag(active_trade.tags, f"TRAIL ₹{int(round(rules.trail_lock_profit))}")
+    entry_idx: int | None = None
+    for i in range(first_yc_idx + 1, len(candles)):
+        c = candles[i]
+        if unfinished_from is not None and c.time >= unfinished_from:
+            continue
+        green_ok = (not rules.require_green) or (c.close > c.open + EPS)
+        if green_ok and c.high > entry_price + EPS:
+            entry_idx = i
+            break
 
-            effective_sl = active_trade.stop
-            fast_sl_triggered = False
-            if (
-                not active_trade.trail_locked
-                and rules.use_touch_fall_fast_sl
-                and active_trade.qty > 0
-                and peak_profit < rules.fast_sl_profit_gate - EPS
-            ):
-                fast_sl_price = min(
-                    active_trade.entry - rules.mintick,
-                    max(active_trade.stop, active_trade.entry - (rules.fast_sl_max_loss / active_trade.qty)),
-                )
-                if fast_sl_price > effective_sl + EPS:
-                    effective_sl = round(fast_sl_price, 2)
-                    fast_sl_triggered = True
+    if entry_idx is None:
+        return []
 
-            # Below SL is exit
-            if c.low < effective_sl - EPS:
-                if active_trade.trail_locked:
-                    active_trade.status = "TRAIL LOCK HIT"
-                    active_trade.exit_time = c.time
-                    active_trade.pnl = round((active_trade.stop - active_trade.entry) * active_trade.qty, 2)
-                elif fast_sl_triggered:
-                    active_trade.stop = effective_sl
-                    active_trade.status = "FAST SL HIT"
-                    active_trade.exit_time = c.time
-                    active_trade.pnl = round((effective_sl - active_trade.entry) * active_trade.qty, 2)
-                    active_trade.tags = _append_tag(active_trade.tags, f"FAST SL ₹{int(round(rules.fast_sl_max_loss))}")
-                else:
-                    active_trade.status = "SL HIT"
-                    active_trade.exit_time = c.time
-                    active_trade.pnl = round((active_trade.stop - active_trade.entry) * active_trade.qty, 2)
+    entry_bar = candles[entry_idx]
+    lots, qty, actual_sl_risk, purchase_value, target_price, t_ladder, highest_tgt = compute_chart_sizing(
+        entry_price=entry_price,
+        sl_price=sl_price,
+        risk_budget=rules.risk_per_trade,
+        lot_size=rules.lot_size,
+        subsequent=candles[entry_idx + 1 :],
+        mintick=rules.mintick,
+    )
 
-                subsequent = candles[i + 1 :]
-                active_trade.targets = _build_t1_to_t9(
-                    active_trade.entry,
-                    max(rules.mintick, active_trade.entry - active_trade.stop),
-                    active_trade.qty,
-                    subsequent,
-                )
-                reached = [t for t in active_trade.targets if t.reached]
-                active_trade.highest_target = f"{reached[-1].label} ({reached[-1].r_multiple}R)" if reached else "NONE"
-                active_trade = None
-                peak_high = 0.0
-                cooldown_left = rules.cooldown_candles
-                continue
+    tr = Trade(
+        strike=strike,
+        side=side,
+        mode=f"1ST YC ({first_yc.wick_side})",
+        yellow_time=first_yc.candle_time,
+        entry_time=entry_bar.time,
+        entry=entry_price,
+        stop=sl_price,
+        target=target_price,
+        lots=lots,
+        qty=qty,
+        actual_sl_risk=actual_sl_risk,
+        purchase_value=purchase_value,
+        tags=f"1ST YELLOW, {first_yc.range_pct:.1f}%",
+        status="OPEN",
+        pnl=round((entry_bar.close - entry_price) * qty, 2),
+        highest_target=highest_tgt,
+        targets=t_ladder,
+    )
 
-            if c.high >= active_trade.target - EPS:
-                active_trade.status = "TARGET HIT"
-                active_trade.exit_time = c.time
-                active_trade.pnl = round((active_trade.target - active_trade.entry) * active_trade.qty, 2)
-                subsequent = candles[i + 1 :]
-                active_trade.targets = _build_t1_to_t9(
-                    active_trade.entry,
-                    max(rules.mintick, active_trade.entry - active_trade.stop),
-                    active_trade.qty,
-                    subsequent,
-                )
-                reached = [t for t in active_trade.targets if t.reached]
-                active_trade.highest_target = f"{reached[-1].label} ({reached[-1].r_multiple}R)" if reached else "NONE"
-                active_trade = None
-                peak_high = 0.0
-                cooldown_left = rules.cooldown_candles
-                continue
+    peak_high = entry_bar.high
+    for j in range(entry_idx + 1, len(candles)):
+        c = candles[j]
+        peak_high = max(peak_high, c.high)
+        peak_profit = max(0.0, (peak_high - tr.entry) * tr.qty)
 
-        if active_trade is None and cooldown_left == 0:
-            if unfinished_from is not None and c.time >= unfinished_from:
-                continue
+        if rules.use_trailing_profit_lock and tr.qty > 0:
+            unrealized_high_pnl = (c.high - tr.entry) * tr.qty
+            if unrealized_high_pnl >= rules.trail_trigger_profit - EPS:
+                locked_sl = tr.entry + (rules.trail_lock_profit / tr.qty)
+                if locked_sl > tr.stop + EPS:
+                    tr.stop = round(locked_sl, 2)
+                    tr.trail_locked = True
+                    tr.tags = _append_tag(tr.tags, f"TRAIL ₹{int(round(rules.trail_lock_profit))}")
 
-            green_ok = (not rules.require_green) or (c.close > c.open + EPS)
-            if not green_ok:
-                continue
+        effective_sl = tr.stop
+        fast_sl_triggered = False
+        if (
+            not tr.trail_locked
+            and rules.use_touch_fall_fast_sl
+            and tr.qty > 0
+            and peak_profit < rules.fast_sl_profit_gate - EPS
+        ):
+            fast_sl_price = min(
+                tr.entry - rules.mintick,
+                max(tr.stop, tr.entry - (rules.fast_sl_max_loss / tr.qty)),
+            )
+            if fast_sl_price > effective_sl + EPS:
+                effective_sl = round(fast_sl_price, 2)
+                fast_sl_triggered = True
 
-            # Look for an earlier valid Yellow Candle (within max_wait_candles) whose high is broken now
-            start_j = max(0, i - rules.max_wait_candles)
-            for j in range(start_j, i):
-                if j in used_yellow_indices:
-                    continue
-                yc_bar = candles[j]
-                in_rng = (rules.price_min - EPS <= yc_bar.close <= rules.price_max + EPS) or (
-                    rules.price_min - EPS <= yc_bar.high <= rules.price_max + EPS
-                )
-                if not in_rng:
-                    continue
-                yc = evaluate_yellow_candle(yc_bar, rules)
-                if yc is None:
-                    continue
+        # Below SL is exit
+        if c.low < effective_sl - EPS:
+            if tr.trail_locked:
+                tr.status = "TRAIL LOCK HIT"
+                tr.pnl = round((tr.stop - tr.entry) * tr.qty, 2)
+            elif fast_sl_triggered:
+                tr.stop = effective_sl
+                tr.status = "FAST SL HIT"
+                tr.pnl = round((effective_sl - tr.entry) * tr.qty, 2)
+                tr.tags = _append_tag(tr.tags, f"FAST SL ₹{int(round(rules.fast_sl_max_loss))}")
+            else:
+                tr.status = "SL HIT"
+                tr.pnl = round((tr.stop - tr.entry) * tr.qty, 2)
+            tr.exit_time = c.time
+            tr.targets = _build_t1_to_t9(tr.entry, max(rules.mintick, tr.entry - tr.stop), tr.qty, candles[j + 1 :])
+            reached = [t for t in tr.targets if t.reached]
+            tr.highest_target = f"{reached[-1].label} ({reached[-1].r_multiple}R)" if reached else "NONE"
+            return [tr]
 
-                entry_price = round(yc.high, 2)
-                sl_price = round(yc.low, 2)
-                risk_pts = round(entry_price - sl_price, 2)
-                if risk_pts <= EPS:
-                    continue
-                sl_pct = (risk_pts / entry_price) * 100.0
-                if sl_pct > rules.max_sl_pct + EPS:
-                    continue
-                if not (rules.price_min - EPS <= entry_price <= rules.price_max + EPS):
-                    continue
-                if not _price_tier_ok(entry_price, sl_price, rules):
-                    continue
+        if c.high >= tr.target - EPS:
+            tr.status = "TARGET HIT"
+            tr.pnl = round((tr.target - tr.entry) * tr.qty, 2)
+            tr.exit_time = c.time
+            tr.targets = _build_t1_to_t9(tr.entry, max(rules.mintick, tr.entry - tr.stop), tr.qty, candles[j + 1 :])
+            reached = [t for t in tr.targets if t.reached]
+            tr.highest_target = f"{reached[-1].label} ({reached[-1].r_multiple}R)" if reached else "NONE"
+            return [tr]
 
-                if c.high > entry_price + EPS:
-                    lots = max(1, int(round((rules.risk_per_trade / risk_pts) / rules.lot_size)))
-                    qty = lots * rules.lot_size
-                    target_price = round(entry_price + (rules.target_amount / qty), 2)
-                    subsequent = candles[i + 1 :]
-                    t_ladder = _build_t1_to_t9(entry_price, risk_pts, qty, subsequent)
-                    reached = [t for t in t_ladder if t.reached]
-
-                    tr = Trade(
-                        strike=strike,
-                        side=side,
-                        mode=f"YC {yc.wick_side}",
-                        yellow_time=yc.candle_time,
-                        entry_time=c.time,
-                        entry=entry_price,
-                        stop=sl_price,
-                        target=target_price,
-                        lots=lots,
-                        qty=qty,
-                        tags=f"YELLOW CANDLE, {yc.range_pct:.1f}%",
-                        status="OPEN",
-                        pnl=round((c.close - entry_price) * qty, 2),
-                        highest_target=f"{reached[-1].label} ({reached[-1].r_multiple}R)" if reached else "NONE",
-                        targets=t_ladder,
-                    )
-                    trades.append(tr)
-                    used_yellow_indices.add(j)
-                    active_trade = tr
-                    peak_high = c.high
-                    break
-
-    if active_trade is not None and candles:
-        last_bar = candles[-1]
-        subsequent_after_entry = []
-        for idx_b, b in enumerate(candles):
-            if b.time > active_trade.entry_time:
-                subsequent_after_entry = candles[idx_b:]
-                break
-        risk_pts = max(rules.mintick, active_trade.entry - active_trade.stop)
-        active_trade.targets = _build_t1_to_t9(active_trade.entry, risk_pts, active_trade.qty, subsequent_after_entry)
-        reached = [t for t in active_trade.targets if t.reached]
-        active_trade.highest_target = f"{reached[-1].label} ({reached[-1].r_multiple}R)" if reached else "NONE"
-        active_trade.status = "OPEN AT EOD" if last_bar.time.hour >= 15 and last_bar.time.minute >= 25 else "OPEN"
-        active_trade.exit_time = last_bar.time
-        active_trade.pnl = round((last_bar.close - active_trade.entry) * active_trade.qty, 2)
-
-    return trades
+    last_bar = candles[-1]
+    tr.status = "OPEN AT EOD" if (last_bar.time.hour >= 15 and last_bar.time.minute >= 25) else "OPEN"
+    tr.exit_time = last_bar.time
+    tr.pnl = round((last_bar.close - tr.entry) * tr.qty, 2)
+    return [tr]
 
 
 def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
-    """Enforces daily cap: at most 1 CE and 1 PE entry per day (max 2 entries/day)."""
+    """Daily rule: select ONLY ONE strike on CE side and ONE strike on PE side."""
     ce_candidates: list[Trade] = []
     pe_candidates: list[Trade] = []
 
@@ -1090,12 +1087,12 @@ def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
                 elif (t.side or "").upper() == "PE":
                     pe_candidates.append(t)
 
-    ce_candidates.sort(key=lambda t: (t.entry_time, (t.entry - t.stop) / max(t.entry, rules.mintick)))
-    pe_candidates.sort(key=lambda t: (t.entry_time, (t.entry - t.stop) / max(t.entry, rules.mintick)))
+    ce_candidates.sort(key=lambda t: (t.entry_time, t.strike))
+    pe_candidates.sort(key=lambda t: (t.entry_time, t.strike))
 
-    max_ce = max(0, int(getattr(rules, "max_ce_per_day", MAX_CE_PER_DAY)))
-    max_pe = max(0, int(getattr(rules, "max_pe_per_day", MAX_PE_PER_DAY)))
-    max_total = max(0, int(getattr(rules, "max_trades_per_day", MAX_TRADES_PER_DAY)))
+    max_ce = min(1, max(0, int(getattr(rules, "max_ce_per_day", MAX_CE_PER_DAY))))
+    max_pe = min(1, max(0, int(getattr(rules, "max_pe_per_day", MAX_PE_PER_DAY))))
+    max_total = min(2, max(0, int(getattr(rules, "max_trades_per_day", MAX_TRADES_PER_DAY))))
 
     selected: list[Trade] = []
     selected.extend(ce_candidates[:max_ce])
@@ -1724,13 +1721,15 @@ def render_trade_log_html(df: pd.DataFrame):
             f"<td>₹{float(r.get('Entry',0)):,.2f}</td><td>₹{float(r.get('SL',0)):,.2f}</td>"
             f"<td>₹{float(r.get('Target',0)):,.2f}</td><td>{r.get('Max Tgt','-')}</td>"
             f"<td>{ltp_str}</td><td>{int(r.get('Lots',0))}</td><td>{int(r.get('Qty',0))}</td>"
+            f"<td>₹{float(r.get('SL Risk (₹)',0)):,.2f}</td><td>₹{float(r.get('Buy Val (₹)',0)):,.2f}</td>"
             f"<td><span class='chip {st_cls}'>{status}</span></td>"
             f"<td class='{pnl_cls}'>{pnl_str}</td></tr>"
         )
     st.markdown(
         "<div class='lq-table-wrap'><table class='lq-table'><thead><tr>"
         "<th>Strike</th><th>Opt</th><th>Mode</th><th>YC Time</th><th>Entry Time</th><th>Exit Time</th>"
-        "<th>Entry</th><th>SL</th><th>Target</th><th>Max Tgt</th><th>LTP</th><th>Lots</th><th>Qty</th><th>Status</th><th>P&amp;L</th>"
+        "<th>Entry</th><th>SL</th><th>Target</th><th>Max Tgt</th><th>LTP</th><th>Lots</th><th>Qty</th>"
+        "<th>SL Risk</th><th>Buy Val</th><th>Status</th><th>P&amp;L</th>"
         "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>",
         unsafe_allow_html=True,
     )
@@ -1859,9 +1858,9 @@ with st.sidebar:
         max_sl_pct = st.number_input("Max SL %", min_value=0.5, max_value=50.0, value=15.0, step=0.5)
         max_wait_candles = st.number_input("Max Candles After Yellow Candle", min_value=1, max_value=30, value=12)
         require_green = st.checkbox("Require Green Breakout Candle", value=True)
-        max_ce_per_day = st.number_input("Max CE Entries / Day", min_value=0, max_value=5, value=MAX_CE_PER_DAY, step=1)
-        max_pe_per_day = st.number_input("Max PE Entries / Day", min_value=0, max_value=5, value=MAX_PE_PER_DAY, step=1)
-        max_trades_per_day = st.number_input("Max Total Entries / Day", min_value=1, max_value=10, value=MAX_TRADES_PER_DAY, step=1)
+        max_ce_per_day = st.number_input("Max CE Strike / Day", min_value=0, max_value=1, value=MAX_CE_PER_DAY, step=1)
+        max_pe_per_day = st.number_input("Max PE Strike / Day", min_value=0, max_value=1, value=MAX_PE_PER_DAY, step=1)
+        max_trades_per_day = st.number_input("Max Total Entries / Day", min_value=1, max_value=2, value=MAX_TRADES_PER_DAY, step=1)
         cooldown_candles = st.number_input("Cooling Period (bars) After Exit", min_value=0, max_value=30, value=5)
         risk_per_trade = st.number_input("Risk Budget Per Trade (₹)", value=2500, step=500)
         target_amount = st.number_input("Target Profit (₹)", value=10000, step=500)
@@ -1964,7 +1963,7 @@ st.markdown(
     <div class="lq-header">
         <div>
             <p class="lq-title">YELLOW CANDLE BOT 🟡</p>
-            <p class="lq-subtitle">LIVE DHANHQ / NSE SCANNER • MAX 1 CE + 1 PE / DAY</p>
+            <p class="lq-subtitle">LIVE DHANHQ / NSE SCANNER • 1ST YC ONLY • 1 CE + 1 PE STRIKE/DAY</p>
         </div>
         <div class="lq-badges-row">
             <span class="lq-pill {mode_color}">🎓 {mode_label}</span>
@@ -2023,10 +2022,9 @@ def render_t1_t9_table(trade_obj: Trade):
     ladder = trade_obj.targets or _build_t1_to_t9(trade_obj.entry, risk_pts, trade_obj.qty, [])
     rows = [
         {
-            "Target": tl.label,
-            "R": f"{tl.r_multiple}R",
-            "Price (₹)": f"₹{tl.price:,.2f}",
-            "Profit (₹)": f"+₹{tl.profit:,.2f}",
+            "Target": f"{tl.label} / {tl.r_multiple}R",
+            "Price": f"{tl.price:.2f}",
+            "Profit": f"+Rs {tl.profit:,.2f}",
             "Reached": "YES" if tl.reached else "NO",
         }
         for tl in ladder
@@ -2184,12 +2182,12 @@ def render_dashboard():
         st.dataframe(pd.DataFrame(prev_yc_rows), hide_index=True, width="stretch")
 
     log_title = "PAPER TRADE LOG" if active_mode == "PAPER" else "SIGNAL / REAL TRADE LOG"
-    log_title += f" - {timeframe}-MIN YELLOW CANDLES - {feed.expiry:%d %b} EXPIRY"
+    log_title += f" - {timeframe}-MIN 1ST YELLOW CANDLE - {feed.expiry:%d %b} EXPIRY"
     iv = refresh_interval()
     auto_tag = f"auto-refresh {iv}s ON (live market)" if (live and iv) else (f"auto-refresh {iv}s ON (always active)" if iv else "auto-refresh OFF")
     age_txt = f" ({max(0, int((now_ist() - last_tick).total_seconds()))}s ago)" if (iv and last_tick) else ""
     day_state = f"LIVE • last tick {last_tick:%H:%M:%S}{age_txt}" if (live and last_tick) else f"SCAN DATE {scan_date:%d %b %Y} • TICK {last_tick:%H:%M:%S}{age_txt}"
-    meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • Range ₹{price_min:.0f}-₹{price_max:.0f} • Max YC {rules.max_yellow_range_pct:.1f}% • Max {rules.max_ce_per_day} CE + {rules.max_pe_per_day} PE/day"
+    meta_text = f"{day_state} • {auto_tag} • Expiry {feed.expiry:%d %b %Y} • Lot {feed.lot_size} • Range ₹{price_min:.0f}-₹{price_max:.0f} • Max YC {rules.max_yellow_range_pct:.1f}% • 1 CE + 1 PE Strike/Day"
 
     st.markdown('<div class="lq-log-shell">', unsafe_allow_html=True)
     hdr_col, btn_col = st.columns([6.5, 0.6])
@@ -2207,16 +2205,20 @@ def render_dashboard():
             st.rerun()
 
     if trades.empty:
-        st.info("No Yellow Candle entry yet.")
+        st.info("No 1st Yellow Candle breakout entry yet.")
     else:
         render_trade_log_html(trades)
     st.markdown("</div>", unsafe_allow_html=True)
 
-    # T1..T9 (2R..10R) Target Ladder for Selected Day Trades
+    # Chart-Matched Sizing & T1..T9 (2R..10R) Target Ladder for Selected Day Trades
     if day_trades:
-        st.markdown('<div class="lq-section-header"><span class="lq-section-title">🎯 T1–T9 (2R–10R) Target Ladder</span></div>', unsafe_allow_html=True)
+        st.markdown('<div class="lq-section-header"><span class="lq-section-title">🎯 Order Sizing & T1–T9 (2R–10R) Target Ladder</span></div>', unsafe_allow_html=True)
         for tr in day_trades:
-            with st.expander(f"{tr.strike} ({tr.side}) — Entry ₹{tr.entry:.2f} | SL ₹{tr.stop:.2f} | Qty {tr.qty} | Highest: {tr.highest_target}", expanded=True):
+            with st.expander(
+                f"{tr.strike} ({tr.side}) — Entry: {tr.entry:.2f} | SL: {tr.stop:.2f} | "
+                f"Lots: {tr.lots} | Qty: {tr.qty} | SL Risk: Rs {tr.actual_sl_risk:,.2f} | Buy Val: Rs {tr.purchase_value:,.2f}",
+                expanded=True,
+            ):
                 render_t1_t9_table(tr)
 
     if snap.get("order_events"):
@@ -2226,19 +2228,19 @@ def render_dashboard():
 
     if nav_choice in ("Dashboard", "Date-Wise Search", "Scanner & Proxy", "Trade Log"):
         st.markdown('<div class="lq-section-header"><span class="lq-section-title">🔍 Check one strike (compare with its TradingView chart)</span></div>', unsafe_allow_html=True)
-        pick = st.selectbox("Strike", sorted(view), index=None, placeholder="Choose a strike, for example 25250 PE", key="check_strike")
+        pick = st.selectbox("Strike", sorted(view), index=None, placeholder="Choose a strike, for example 25450 PE", key="check_strike")
         if pick:
             side, prev, bars, unfinished = view[pick]
             own = run_strike(bars, prev, rules, pick, side, unfinished)
-            st.caption(f"All Yellow Candle signals of {pick}, expiry {feed.expiry:%d %b %Y}.")
+            st.caption(f"1st Yellow Candle signal of {pick}, expiry {feed.expiry:%d %b %Y}.")
             if own:
                 own_ltp = live_prices.get(pick, bars[-1].close if bars else None)
                 render_trade_log_html(pd.DataFrame([t.row(live_ltp=own_ltp) for t in own]))
                 for tr in own:
-                    st.caption(f"T1–T9 Targets for {pick} @ Entry ₹{tr.entry:.2f} / SL ₹{tr.stop:.2f}:")
+                    st.caption(f"T1–T9 Targets for {pick} @ Entry {tr.entry:.2f} / SL {tr.stop:.2f}:")
                     render_t1_t9_table(tr)
             else:
-                st.info("No Yellow Candle entry on this strike.")
+                st.info("No 1st Yellow Candle entry on this strike.")
             st.caption("Levels: " + "  •  ".join(f"{name} {value:.2f}" for name, value in levels(*prev).items()))
 
         rows = []
@@ -2292,7 +2294,7 @@ def render_dashboard():
                     dhan_client = DhanData(dhan_client_id, dhan_access_token)
                     contracts_df = load_contracts(index_choice)
 
-                    with st.spinner(f"Scanning {len(trading_days)} trading day(s) for Yellow Candles..."):
+                    with st.spinner(f"Scanning {len(trading_days)} trading day(s) for 1st Yellow Candles..."):
                         for d_item in trading_days:
                             try:
                                 d_feed = DayFeed(dhan_client, index_choice, d_item, each_side, expiry_choice)
@@ -2305,9 +2307,9 @@ def render_dashboard():
                                 day_net = round(sum(t.pnl for t in d_trades), 2)
                                 dw_summary.append({
                                     "Date": d_item.strftime("%Y-%m-%d (%a)"),
-                                    "CE Trade": f"{ce_tr.strike} @ {ce_tr.entry:.2f} (SL {ce_tr.stop:.2f})" if ce_tr else "-",
+                                    "CE Trade": f"{ce_tr.strike} @ {ce_tr.entry:.2f} (SL {ce_tr.stop:.2f}, {ce_tr.lots}L/{ce_tr.qty}Q)" if ce_tr else "-",
                                     "CE P&L (₹)": ce_tr.pnl if ce_tr else 0.0,
-                                    "PE Trade": f"{pe_tr.strike} @ {pe_tr.entry:.2f} (SL {pe_tr.stop:.2f})" if pe_tr else "-",
+                                    "PE Trade": f"{pe_tr.strike} @ {pe_tr.entry:.2f} (SL {pe_tr.stop:.2f}, {pe_tr.lots}L/{pe_tr.qty}Q)" if pe_tr else "-",
                                     "PE P&L (₹)": pe_tr.pnl if pe_tr else 0.0,
                                     "Entries": len(d_trades),
                                     "Day P&L (₹)": day_net,
