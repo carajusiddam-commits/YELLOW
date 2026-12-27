@@ -616,6 +616,10 @@ st.markdown(
     .lq-log-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
     .lq-log-title { font-size: 1.0rem; font-weight: 800; letter-spacing: 0.03em; color: #0F172A; text-transform: uppercase; }
     .lq-log-meta { font-size: 0.74rem; color: #475569; font-family: 'JetBrains Mono', monospace; }
+    .lq-timing-list { background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 12px; padding: 10px 14px; margin-bottom: 12px;
+        font-family: 'JetBrains Mono', monospace; font-size: 0.78rem; color: #0F172A; }
+    .lq-timing-item { padding: 4px 0; border-bottom: 1px dashed #E2E8F0; }
+    .lq-timing-item:last-child { border-bottom: none; }
     .lq-table-wrap { overflow-x: auto; border-radius: 12px; border: 1px solid #CBD5E1; background: #FFFFFF; margin-bottom: 8px; }
     table.lq-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; font-family: 'JetBrains Mono', monospace; }
     table.lq-table thead tr { background: linear-gradient(90deg, #1E3A8A 0%, #2563EB 100%); }
@@ -740,10 +744,14 @@ class Trade:
         if self.status == "OPEN" and live_ltp is not None and live_ltp > 0 and self.highest_hit_r < 2:
             display_pnl = round((live_ltp - self.entry) * self.qty, 2)
         r_tag = f" ({self.highest_hit_r}R)" if self.highest_hit_r >= 2 else ""
+        entry_time_str = f"{self.entry_time:%H:%M}" if self.entry_no > 0 else "-"
+        exit_time_str = f"{self.exit_time:%H:%M}" if (self.entry_no > 0 and self.exit_time is not None) else "-"
         return {
             "Strike": self.strike,
             "Side": self.side,
             "YC Time": f"{self.yellow_time:%H:%M}",
+            "Entry Time": entry_time_str,
+            "Exit Time": exit_time_str,
             "Entry": round(self.entry, 2),
             "SL": round(self.stop, 2),
             "Target": round(self.target, 2),
@@ -764,13 +772,6 @@ def _to_ticks(val: float, mintick: float) -> int:
 
 
 def evaluate_yellow_candle(c: Candle, rules: Rules, candle_index: int = 0) -> YellowSetup | None:
-    """
-    Matches Pine Yellow Candle selection rules:
-    - Upper wick = high_ticks > max(open_ticks, close_ticks)
-    - Lower wick = low_ticks < min(open_ticks, close_ticks)
-    - Disqualified if both upper and lower wicks exist, or high_ticks <= low_ticks
-    - Range % = ((high - low) / high) * 100 <= max_yellow_range_pct
-    """
     mt = max(0.05, float(rules.mintick or 0.05))
     o_t = _to_ticks(c.open, mt)
     h_t = _to_ticks(c.high, mt)
@@ -815,13 +816,6 @@ def compute_pine_yc_sizing(
     lot_size: int,
     mintick: float = 0.05,
 ) -> tuple[int, int, float, float, float]:
-    """
-    Matches Pine Yellow Candle sizing & 2R..10R targets:
-    - risk_pts = entry - sl
-    - lots = floor(risk_budget / risk_pts / lot_size + 0.5), min 1
-    - qty = lots * lot_size
-    - target_price = entry + 2 * risk_pts (T1 / 2R; targets step up to T9 / 10R)
-    """
     risk_pts = max(mintick, round(entry_price - sl_price, 2))
     raw_qty = risk_budget / max(EPS, risk_pts)
     lots = max(1, int((raw_qty / max(1, lot_size)) + 0.5))
@@ -833,11 +827,6 @@ def compute_pine_yc_sizing(
 
 
 def find_first_yellow_in_range(candles: list[Candle], rules: Rules) -> YellowSetup | None:
-    """
-    Finds the first valid Yellow Candle on the strike whose high/entry is inside
-    [price_min, price_max] (default 125 to 150) AND has at least one post-candle
-    bar so the setup can actually trigger/evaluate.
-    """
     if len(candles) < 2:
         return None
     for idx in range(len(candles) - 1):
@@ -864,16 +853,6 @@ def run_strike(
     unfinished_from: datetime | None = None,
     fixed_setup: YellowSetup | None = None,
 ) -> list[Trade]:
-    """
-    Runs the Yellow Candle strategy on ONE fixed strike for the day:
-    - Uses the first valid Yellow Candle (one-sided wick or wickless, range % <= max_yellow_range_pct,
-      entry inside [price_min, price_max]).
-    - Counts how many candles touch the Yellow Candle entry level.
-    - Triggers an entry when a candle breaks above `entry` (`bar.high > entry_price`).
-    - After a trade closes, enforces a bar gap (`cooldown_candles`) and requires price to dip below
-      `entry_price` (`bar.low < entry_price`) before re-arming for the next breakout entry.
-    - Tracks `2R` (`T1`) through `10R` (`T9`) and `SL` (`bar.low < sl_price`).
-    """
     if not candles:
         return []
 
@@ -1003,11 +982,6 @@ def run_strike(
 
 
 def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
-    """
-    Selects ONE fixed CE strike and ONE fixed PE strike for the entire day inside
-    [price_min, price_max] (default 125–150), using each strike's first valid
-    Yellow Candle and its breakout/touch/T1–T9 target & SL results.
-    """
     best_ce: list[Trade] = []
     best_ce_key: tuple | None = None
     fallback_ce: list[Trade] = []
@@ -1640,8 +1614,35 @@ def on_real_toggle():
 
 
 # =============================================================================
-# 4. DAILY CE & PE FIXED-STRIKE ENTRY DETAILS SCANNER TABLE
+# 4. DAILY CE & PE FIXED-STRIKE ENTRY DETAILS SCANNER TABLE + TIMING LIST
 # =============================================================================
+def render_timing_list(df: pd.DataFrame):
+    active_df = df[df["Entry Time"] != "-"] if "Entry Time" in df.columns else pd.DataFrame()
+    if active_df.empty:
+        st.caption("No triggered entries yet to list YC, Entry, and Exit times.")
+        return
+    items_html = []
+    for _, r in active_df.iterrows():
+        strike_txt = escape(str(r.get("Strike", "")))
+        entry_num_txt = escape(str(r.get("Entries", "")))
+        yc_t = escape(str(r.get("YC Time", "-")))
+        ent_t = escape(str(r.get("Entry Time", "-")))
+        ext_t = escape(str(r.get("Exit Time", "-")))
+        ent_px = f"₹{float(r.get('Entry', 0)):,.2f}"
+        ext_px = escape(str(r.get("Exit", "-")))
+        res_txt = escape(str(r.get("Booked / SL", "OPEN")))
+        items_html.append(
+            f"<div class='lq-timing-item'>"
+            f"<b>{strike_txt}</b> ({entry_num_txt}) &nbsp;•&nbsp; "
+            f"YC: <b>{yc_t}</b> &nbsp;→&nbsp; "
+            f"Entry: <b>{ent_t}</b> ({ent_px}) &nbsp;→&nbsp; "
+            f"Exit: <b>{ext_t}</b> ({ext_px}) &nbsp;•&nbsp; "
+            f"<span>{res_txt}</span>"
+            f"</div>"
+        )
+    st.markdown("<div class='lq-timing-list'>" + "".join(items_html) + "</div>", unsafe_allow_html=True)
+
+
 def render_full_entry_table_html(df: pd.DataFrame):
     rows = []
     for _, r in df.iterrows():
@@ -1664,6 +1665,8 @@ def render_full_entry_table_html(df: pd.DataFrame):
             f"<td><b>{escape(str(r.get('Strike', '')))}</b></td>"
             f"<td><span class='chip {type_cls}'>{escape(opt_type)}</span></td>"
             f"<td>{escape(str(r.get('YC Time', '')))}</td>"
+            f"<td><b>{escape(str(r.get('Entry Time', '-')))}</b></td>"
+            f"<td><b>{escape(str(r.get('Exit Time', '-')))}</b></td>"
             f"<td><b>₹{float(r.get('Entry', 0)):,.2f}</b></td>"
             f"<td>₹{float(r.get('SL', 0)):,.2f}</td>"
             f"<td>₹{float(r.get('Target', 0)):,.2f}</td>"
@@ -1680,9 +1683,9 @@ def render_full_entry_table_html(df: pd.DataFrame):
         )
     st.markdown(
         "<div class='lq-table-wrap'><table class='lq-table'><thead><tr>"
-        "<th>Strike</th><th>Side</th><th>YC Time</th><th>Entry</th><th>SL</th><th>Target</th>"
-        "<th>Touches</th><th>Entries</th><th>Exit</th><th>Peak</th><th>Lots</th><th>Qty</th>"
-        "<th>Booked / SL</th><th>Booked Profit</th><th>P&amp;L</th>"
+        "<th>Strike</th><th>Side</th><th>YC Time</th><th>Entry Time</th><th>Exit Time</th>"
+        "<th>Entry</th><th>SL</th><th>Target</th><th>Touches</th><th>Entries</th><th>Exit</th>"
+        "<th>Peak</th><th>Lots</th><th>Qty</th><th>Booked / SL</th><th>Booked Profit</th><th>P&amp;L</th>"
         "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>",
         unsafe_allow_html=True,
     )
@@ -1851,7 +1854,7 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.55"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v3.0.6 &nbsp;|&nbsp; Yellow Candle Terminal</div>
+        <div class="lq-sb-ver">v3.0.7 &nbsp;|&nbsp; Yellow Candle Terminal</div>
         """,
         unsafe_allow_html=True,
     )
@@ -1915,7 +1918,7 @@ st.markdown(
     <div class="lq-header">
         <div>
             <p class="lq-title">YELLOW CANDLE SCANNER 🟡</p>
-            <p class="lq-subtitle">DAILY CE + PE FIXED STRIKES • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • TOUCHES, ENTRIES &amp; BOOKED / SL</p>
+            <p class="lq-subtitle">DAILY CE + PE FIXED STRIKES • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • YC, ENTRY &amp; EXIT TIMINGS</p>
         </div>
         <div class="lq-badges-row">
             <span class="lq-pill {mode_color}">{mode_label}</span>
@@ -2112,6 +2115,9 @@ def render_scanner():
     if df_scan.empty:
         st.info(f"No CE or PE strike formed a valid Yellow Candle inside ₹{price_min:.0f}–₹{price_max:.0f} on {scan_date:%d %b %Y}.")
     else:
+        show_timing_list = st.toggle("Show Entry & Exit Timings List", value=True, key="show_entry_exit_list")
+        if show_timing_list:
+            render_timing_list(df_scan)
         render_full_entry_table_html(df_scan)
     st.markdown("</div>", unsafe_allow_html=True)
 
