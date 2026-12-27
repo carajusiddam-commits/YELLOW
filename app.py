@@ -44,9 +44,8 @@ MAX_CE_PER_DAY = 20
 MAX_PE_PER_DAY = 20
 MAX_TRADES_PER_DAY = 40
 DEFAULT_MAX_ENTRY_AMOUNT = 50000.0
-DEFAULT_TARGET_AMOUNT = 15000.0
-DEFAULT_MAX_PROFIT_AMOUNT = 15000.0
-DEFAULT_MAX_DAILY_LOSS = 5000.0
+DEFAULT_TARGET_AMOUNT = 10000.0
+DEFAULT_MAX_PROFIT_AMOUNT = 10000.0
 DEFAULT_TRAIL_TRIGGER_PROFIT = 5000.0
 DEFAULT_TRAIL_LOCK_PROFIT = 3500.0
 DEFAULT_FAST_SL_PROFIT_GATE = 1000.0
@@ -113,10 +112,10 @@ HERO_HTML = """
 <div class="lq-hero">
   <div class="badge">🟡 YELLOW CANDLE • INSTITUTIONAL ALGO SUITE</div>
   <div class="headline">TRADE SMARTER.<span>TRADE WITH DISCIPLINE.</span></div>
-  <div class="tagline">Daily CE &amp; PE Fixed Strikes (₹125–₹150). Risk-Sized Lots &amp; Fixed ₹15k Target.</div>
+  <div class="tagline">Daily CE &amp; PE Fixed Strikes (₹125–₹150). Risk-Sized Lots &amp; Fixed ₹10k Target.</div>
   <div class="chips">
     <div class="signal"><span class="bull">▲ DAILY CE + PE</span> • Range ₹125–₹150</div>
-    <div class="signal"><span class="bear">▼ RISK LOT SIZING</span> • Target ₹15,000 Fixed</div>
+    <div class="signal"><span class="bear">▼ RISK LOT SIZING</span> • Target ₹10,000 Fixed</div>
   </div>
   <div class="principles">
     <div class="principle"><small>PRINCIPLE 01</small><b>Trade Less.</b></div>
@@ -645,7 +644,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Single Entry Per Strike + Fixed ₹15k Target)
+# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Fixed Entry/SL/Target by Default)
 # =============================================================================
 EPS = 1e-9
 
@@ -665,8 +664,6 @@ class Rules:
     max_entry_amount: float = DEFAULT_MAX_ENTRY_AMOUNT
     target_amount: float = DEFAULT_TARGET_AMOUNT
     max_profit_amount: float = DEFAULT_MAX_PROFIT_AMOUNT
-    max_daily_loss: float = DEFAULT_MAX_DAILY_LOSS
-    max_entries_per_strike: int = 1
     price_min: float = 125.0
     price_max: float = 150.0
     max_yellow_range_pct: float = 10.0
@@ -903,7 +900,6 @@ def run_strike(
     if risk_pts <= EPS:
         return []
 
-    max_entries_limit = max(1, int(getattr(rules, "max_entries_per_strike", 1)))
     max_profit_cap = get_max_profit_cap(rules)
     effective_target_amt = round(min(float(getattr(rules, "target_amount", DEFAULT_TARGET_AMOUNT)), max_profit_cap), 2)
 
@@ -935,16 +931,23 @@ def run_strike(
 
     trades: list[Trade] = []
     trade_open = False
+    armed = True
+    bars_since_exit = 999999
     current_trade: Trade | None = None
     active_sl = sl_price
 
     for bar in eval_bars:
         entered_on_this_bar = False
-        if not trade_open and len(trades) < max_entries_limit:
+        if not trade_open:
+            bars_since_exit += 1
+            if not armed and bars_since_exit >= max(1, int(rules.cooldown_candles)) and bar.low < entry_price - EPS:
+                armed = True
+
             green_ok = (not rules.require_green) or (bar.close > bar.open + EPS)
-            if green_ok and bar.high >= entry_price - EPS:
+            if armed and green_ok and bar.high > entry_price + EPS:
                 trade_open = True
                 entered_on_this_bar = True
+                armed = False
                 active_sl = sl_price
                 current_trade = Trade(
                     strike=strike,
@@ -991,8 +994,9 @@ def run_strike(
                 current_trade.status = "TARGET HIT"
                 current_trade.highest_r_label = "TARGET"
                 trade_open = False
+                armed = False
+                bars_since_exit = 0
                 current_trade = None
-                break
 
             elif bar.low <= active_sl + EPS:
                 current_trade.exit_time = bar.time
@@ -1006,8 +1010,9 @@ def run_strike(
                     current_trade.status = "SL HIT"
                     current_trade.pnl = round(-actual_sl_risk, 2)
                 trade_open = False
+                armed = False
+                bars_since_exit = 0
                 current_trade = None
-                break
             else:
                 raw_pnl = (bar.close - entry_price) * qty
                 capped_pnl = _cap_profit_val(min(fixed_target_amt, raw_pnl), max_profit_cap)
@@ -1039,23 +1044,6 @@ def run_strike(
     for t in trades:
         t.total_entries_in_day = total_entries
     return trades
-
-
-def _apply_daily_loss_guardrail(trades: list[Trade], max_daily_loss: float) -> list[Trade]:
-    if max_daily_loss <= 0:
-        return trades
-    loss_limit = -abs(float(max_daily_loss))
-    running_pnl = 0.0
-    filtered: list[Trade] = []
-    for t in trades:
-        if t.entry_no <= 0:
-            filtered.append(t)
-            continue
-        if running_pnl <= loss_limit + EPS:
-            continue
-        filtered.append(t)
-        running_pnl += float(t.pnl or 0.0)
-    return filtered
 
 
 def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
@@ -1090,7 +1078,7 @@ def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
                 entry_key = (found[0].entry_time, yc.candle_time, label)
                 if best_ce_key is None or entry_key < best_ce_key:
                     best_ce_key = entry_key
-                    best_ce = found[:1]
+                    best_ce = found
             elif fallback_ce_key is None or setup_key < fallback_ce_key:
                 fallback_ce_key = setup_key
                 fallback_ce = [
@@ -1117,7 +1105,7 @@ def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
                 entry_key = (found[0].entry_time, yc.candle_time, label)
                 if best_pe_key is None or entry_key < best_pe_key:
                     best_pe_key = entry_key
-                    best_pe = found[:1]
+                    best_pe = found
             elif fallback_pe_key is None or setup_key < fallback_pe_key:
                 fallback_pe_key = setup_key
                 fallback_pe = [
@@ -1142,7 +1130,7 @@ def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
 
     chosen_ce = best_ce if best_ce else fallback_ce
     chosen_pe = best_pe if best_pe else fallback_pe
-    return _apply_daily_loss_guardrail(chosen_ce + chosen_pe, float(getattr(rules, "max_daily_loss", DEFAULT_MAX_DAILY_LOSS)))
+    return chosen_ce + chosen_pe
 
 
 # =============================================================================
@@ -1897,13 +1885,11 @@ with st.sidebar:
         max_sl_pct = st.number_input("Max SL %", min_value=0.5, max_value=50.0, value=15.0, step=0.5)
         max_wait_candles = st.number_input("Max Candles After Yellow Candle", min_value=1, max_value=30, value=12)
         require_green = st.checkbox("Require Green Trigger Candle", value=False)
-        max_entries_per_strike = st.number_input("Max Entries Per Strike", min_value=1, max_value=10, value=1, step=1)
         max_ce_per_day = st.number_input("Max CE Entries / Day", min_value=1, max_value=50, value=MAX_CE_PER_DAY, step=1)
         max_pe_per_day = st.number_input("Max PE Entries / Day", min_value=1, max_value=50, value=MAX_PE_PER_DAY, step=1)
         max_trades_per_day = st.number_input("Max Total Entries / Day", min_value=1, max_value=100, value=MAX_TRADES_PER_DAY, step=1)
         cooldown_candles = st.number_input("Cooling Period (bars) After Exit", min_value=0, max_value=30, value=5)
         risk_per_trade = st.number_input("Risk Budget Per Trade (₹)", value=2500, step=500)
-        max_daily_loss = st.number_input("Max Daily Loss Cap (₹)", min_value=0.0, value=DEFAULT_MAX_DAILY_LOSS, step=500.0)
         max_entry_amount = st.number_input("Max Entry Value Per Trade (₹)", min_value=500.0, value=DEFAULT_MAX_ENTRY_AMOUNT, step=1000.0)
         target_amount = st.number_input("Fixed Target Profit (₹)", min_value=500.0, value=DEFAULT_TARGET_AMOUNT, step=500.0)
         max_profit_amount = st.number_input("Max Profit Cap (₹)", min_value=500.0, value=DEFAULT_MAX_PROFIT_AMOUNT, step=500.0)
@@ -1953,15 +1939,13 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.55"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v3.3.0 &nbsp;|&nbsp; Yellow Candle Terminal</div>
+        <div class="lq-sb-ver">v3.1.0 &nbsp;|&nbsp; Yellow Candle Terminal</div>
         """,
         unsafe_allow_html=True,
     )
 
 rule_values = dict(
     risk_per_trade=float(risk_per_trade),
-    max_daily_loss=float(max_daily_loss),
-    max_entries_per_strike=int(max_entries_per_strike),
     max_entry_amount=float(max_entry_amount),
     target_amount=float(target_amount),
     max_profit_amount=float(max_profit_amount),
@@ -2021,7 +2005,7 @@ st.markdown(
     <div class="lq-header">
         <div>
             <p class="lq-title">YELLOW CANDLE SCANNER 🟡</p>
-            <p class="lq-subtitle">DAILY CE + PE FIXED STRIKES • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • RISK ₹{risk_per_trade:,.0f} • TARGET ₹{target_amount:,.0f} • MAX PROFIT ₹{max_profit_amount:,.0f}</p>
+            <p class="lq-subtitle">DAILY CE + PE FIXED STRIKES • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • RISK ₹{risk_per_trade:,.0f} • MAX PROFIT ₹{max_profit_amount:,.0f}</p>
         </div>
         <div class="lq-badges-row">
             <span class="lq-pill {mode_color}">{mode_label}</span>
