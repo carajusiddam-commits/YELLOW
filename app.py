@@ -112,7 +112,7 @@ HERO_HTML = """
   <div class="tagline">Daily CE &amp; PE Fixed Strikes (₹125–₹150). Touch Count, Entries &amp; Profit/SL Booked.</div>
   <div class="chips">
     <div class="signal"><span class="bull">▲ DAILY CE + PE</span> • Range ₹125–₹150</div>
-    <div class="signal"><span class="bear">▼ TOUCH &amp; ENTRY COUNT</span> • Target / SL Booked</div>
+    <div class="signal"><span class="bear">▼ T1–T9 TARGETS</span> • Touch &amp; Entry Count</div>
   </div>
   <div class="principles">
     <div class="principle"><small>PRINCIPLE 01</small><b>Trade Less.</b></div>
@@ -820,7 +820,7 @@ def compute_pine_yc_sizing(
     - risk_pts = entry - sl
     - lots = floor(risk_budget / risk_pts / lot_size + 0.5), min 1
     - qty = lots * lot_size
-    - target_price = entry + 2 * risk_pts (T1 / 2R; targets step 2R..10R)
+    - target_price = entry + 2 * risk_pts (T1 / 2R; targets step up to T9 / 10R)
     """
     risk_pts = max(mintick, round(entry_price - sl_price, 2))
     raw_qty = risk_budget / max(EPS, risk_pts)
@@ -834,10 +834,14 @@ def compute_pine_yc_sizing(
 
 def find_first_yellow_in_range(candles: list[Candle], rules: Rules) -> YellowSetup | None:
     """
-    First valid Yellow Candle on the strike whose entry (Yellow Candle high)
-    is inside [price_min, price_max] (default 125 to 150).
+    Finds the first valid Yellow Candle on the strike whose high/entry is inside
+    [price_min, price_max] (default 125 to 150) AND has at least one post-candle
+    bar so the setup can actually trigger/evaluate.
     """
-    for idx, c in enumerate(candles):
+    if len(candles) < 2:
+        return None
+    for idx in range(len(candles) - 1):
+        c = candles[idx]
         yc = evaluate_yellow_candle(c, rules, candle_index=idx)
         if yc is None:
             continue
@@ -861,12 +865,12 @@ def run_strike(
     fixed_setup: YellowSetup | None = None,
 ) -> list[Trade]:
     """
-    Runs the Pine Yellow Candle multi-entry & 2R..10R target logic on a single fixed strike
-    for the entire day:
-    - Counts how many candles touch the Yellow Candle entry level.
-    - Triggers entries when price breaks above `entry` while armed (`armed` starts True after YC,
-      and re-arms whenever a candle dips below `entry` while no trade is open).
-    - Tracks highest target R (2R..10R) hit and SL hits (`low < sl`).
+    Runs the Pine Yellow Candle strategy on ONE fixed strike for the entire day:
+    - Uses `fixed_setup` (the Yellow Candle, e.g., 09:23 on the chart).
+    - Counts how many candles touch the Yellow Candle entry level during the day.
+    - Triggers entries when price breaks above `entry` (`bar.high > entry_price`).
+    - Evaluates targets `2R` through `10R` (`T1` through `T9`, where `T9` = `10R` = `entry + 10 * risk_pts`)
+      and `SL` (`bar.low < sl_price`).
     """
     if not candles:
         return []
@@ -938,6 +942,7 @@ def run_strike(
             if bar.high > current_trade.max_high:
                 current_trade.max_high = round(bar.high, 2)
 
+            # Check R targets from 2R (T1) up to 10R (T9)
             for r_mult in range(2, 11):
                 tgt_lvl = entry_price + r_mult * risk_pts
                 if bar.high >= tgt_lvl - EPS:
@@ -947,12 +952,20 @@ def run_strike(
                         current_trade.highest_hit_r = r_mult
                         current_trade.target = round(tgt_lvl, 2)
                         current_trade.highest_r_label = f"T{r_mult - 1} ({r_mult}R)"
+                        if r_mult == 10:
+                            current_trade.status = "TARGET HIT"
 
             if bar.low < sl_price - EPS:
                 current_trade.exit_time = bar.time
                 current_trade.exit_price = round(sl_price, 2)
-                current_trade.status = "SL HIT"
-                current_trade.pnl = round(-actual_sl_risk, 2)
+                if current_trade.highest_hit_r >= 2:
+                    booked_prof = round(qty * (current_trade.highest_hit_r * risk_pts), 2)
+                    current_trade.max_booked_profit = booked_prof
+                    current_trade.pnl = booked_prof
+                    current_trade.status = "TARGET HIT"
+                else:
+                    current_trade.status = "SL HIT"
+                    current_trade.pnl = round(-actual_sl_risk, 2)
                 trade_open = False
                 cur_max_r = 0
                 armed = False
@@ -989,7 +1002,8 @@ def run_strike(
 def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
     """
     Selects ONE fixed CE strike and ONE fixed PE strike for the entire day inside
-    [price_min, price_max] (default 125–150), so both CE and PE entries appear every day.
+    [price_min, price_max] (default 125–150), using each strike's first valid
+    Yellow Candle and its breakout/touch/T1–T9 target & SL results.
     """
     best_ce: list[Trade] = []
     best_ce_key: tuple | None = None
@@ -1834,7 +1848,7 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.55"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v3.0.4 &nbsp;|&nbsp; Yellow Candle Terminal</div>
+        <div class="lq-sb-ver">v3.0.5 &nbsp;|&nbsp; Yellow Candle Terminal</div>
         """,
         unsafe_allow_html=True,
     )
