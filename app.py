@@ -109,10 +109,10 @@ HERO_HTML = """
 <div class="lq-hero">
   <div class="badge">🟡 YELLOW CANDLE • INSTITUTIONAL ALGO SUITE</div>
   <div class="headline">TRADE SMARTER.<span>TRADE WITH DISCIPLINE.</span></div>
-  <div class="tagline">Every Yellow Candle High Breakout. Full Entry &amp; Exit Tracking.</div>
+  <div class="tagline">One Fixed Strike Per Day (125–150). Touch Count, Entries &amp; Profit/SL Booked.</div>
   <div class="chips">
-    <div class="signal"><span class="bull">▲ YELLOW HIGH BREAK</span> • Every Entry Tracked</div>
-    <div class="signal"><span class="bear">▼ TARGET / SL EXIT</span> • Booked &amp; SL Hit</div>
+    <div class="signal"><span class="bull">▲ 1 FIXED STRIKE/DAY</span> • Range ₹125–₹150</div>
+    <div class="signal"><span class="bear">▼ TOUCH &amp; ENTRY COUNT</span> • Target / SL Booked</div>
   </div>
   <div class="principles">
     <div class="principle"><small>PRINCIPLE 01</small><b>Trade Less.</b></div>
@@ -637,7 +637,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. YELLOW CANDLE STRATEGY ENGINE (Every Yellow Candle High Breakout Entry)
+# 1. YELLOW CANDLE STRATEGY ENGINE (1 Fixed Strike Per Day in 125-150 Range)
 # =============================================================================
 EPS = 1e-9
 
@@ -655,7 +655,7 @@ class Rules:
     lot_size: int = 65
     risk_per_trade: float = 2500.0
     target_amount: float = 10000.0
-    price_min: float = 120.0
+    price_min: float = 125.0
     price_max: float = 150.0
     max_yellow_range_pct: float = 10.0
     max_sl_pct: float = 15.0
@@ -679,6 +679,7 @@ class Rules:
 
 @dataclass
 class YellowSetup:
+    candle_index: int
     candle_time: datetime
     high: float
     low: float
@@ -700,6 +701,8 @@ class Trade:
     lots: int
     qty: int
     entry_no: int = 1
+    total_entries_in_day: int = 1
+    level_touches_in_day: int = 1
     actual_sl_risk: float = 0.0
     purchase_value: float = 0.0
     status: str = "OPEN"
@@ -736,18 +739,18 @@ class Trade:
         if self.status == "OPEN" and live_ltp is not None and live_ltp > 0:
             display_pnl = round((live_ltp - self.entry) * self.qty, 2)
         return {
-            "Entry #": f"#{self.entry_no} ({self.entry_time:%H:%M})",
-            "Side": self.side,
             "Strike": self.strike,
+            "Side": self.side,
+            "YC Time": f"{self.yellow_time:%H:%M}",
             "Entry": round(self.entry, 2),
             "SL": round(self.stop, 2),
             "Target": round(self.target, 2),
+            "Touches": self.level_touches_in_day,
+            "Entries": f"#{self.entry_no}/{self.total_entries_in_day}",
             "Exit": self.exit_level_str,
             "Peak": round(max(self.entry, self.max_high), 2),
             "Lots": self.lots,
             "Qty": self.qty,
-            "SL Risk": round(self.actual_sl_risk, 2),
-            "Buy Val": round(self.purchase_value, 2),
             "Booked / SL": self.booked_label,
             "Booked Profit": self.booked_profit_amount,
             "P&L": round(display_pnl, 2),
@@ -758,7 +761,7 @@ def _to_ticks(val: float, mintick: float) -> int:
     return int(round(val / mintick))
 
 
-def evaluate_yellow_candle(c: Candle, rules: Rules) -> YellowSetup | None:
+def evaluate_yellow_candle(c: Candle, rules: Rules, candle_index: int = 0) -> YellowSetup | None:
     mt = rules.mintick
     o_t = _to_ticks(c.open, mt)
     h_t = _to_ticks(c.high, mt)
@@ -786,6 +789,7 @@ def evaluate_yellow_candle(c: Candle, rules: Rules) -> YellowSetup | None:
         wick_side = "WICKLESS"
 
     return YellowSetup(
+        candle_index=candle_index,
         candle_time=c.time,
         high=round(c.high, 2),
         low=round(c.low, 2),
@@ -836,6 +840,28 @@ def _update_peak_booking(tr: Trade, bar_high: float, risk_pts: float):
         tr.highest_r_label = f"T{min(9, r_mult - 1)} ({min(10, r_mult)}R)"
 
 
+def find_first_yellow_in_range(candles: list[Candle], rules: Rules) -> YellowSetup | None:
+    """Finds the first valid Yellow Candle whose high/entry falls inside [price_min, price_max]."""
+    for idx, c in enumerate(candles):
+        yc = evaluate_yellow_candle(c, rules, candle_index=idx)
+        if yc is None:
+            continue
+        entry_price = round(yc.high, 2)
+        sl_price = round(yc.low, 2)
+        risk_pts = round(entry_price - sl_price, 2)
+        if risk_pts <= EPS:
+            continue
+        sl_pct = (risk_pts / entry_price) * 100.0
+        if sl_pct > rules.max_sl_pct + EPS:
+            continue
+        if not (rules.price_min - EPS <= entry_price <= rules.price_max + EPS):
+            continue
+        if not _price_tier_ok(entry_price, sl_price, rules):
+            continue
+        return yc
+    return None
+
+
 def run_strike(
     candles: list[Candle],
     prev_day: tuple | None,
@@ -843,144 +869,159 @@ def run_strike(
     strike: str = "",
     side: str = "",
     unfinished_from: datetime | None = None,
+    fixed_setup: YellowSetup | None = None,
 ) -> list[Trade]:
+    """
+    Uses ONE fixed Yellow Candle level on this single strike for the entire day:
+    - Counts how many candles touch the Yellow Candle entry level during the day.
+    - Records every entry trigger above that Yellow Candle high during the day.
+    - Evaluates Target Booked or SL Hit for each entry.
+    """
     if not candles:
         return []
 
+    yc = fixed_setup if fixed_setup is not None else find_first_yellow_in_range(candles, rules)
+    if yc is None:
+        return []
+
+    yc_idx = yc.candle_index
+    entry_price = round(yc.high, 2)
+    sl_price = round(yc.low, 2)
+    risk_pts = round(entry_price - sl_price, 2)
+    if risk_pts <= EPS:
+        return []
+
+    lots, qty, actual_sl_risk, purchase_value, target_price = compute_chart_sizing(
+        entry_price=entry_price,
+        sl_price=sl_price,
+        risk_budget=rules.risk_per_trade,
+        lot_size=rules.lot_size,
+        mintick=rules.mintick,
+    )
+
+    # Count how many candles after the Yellow Candle touch/cross the Yellow Candle entry level
+    touches_count = 0
+    for bar in candles[yc_idx + 1:]:
+        if unfinished_from is not None and bar.time >= unfinished_from:
+            continue
+        if bar.low <= entry_price + EPS and bar.high >= entry_price - EPS:
+            touches_count += 1
+
     trades: list[Trade] = []
-    idx = 0
-    cooldown_until_idx = 0
+    idx = yc_idx + 1
     entry_counter = 0
 
     while idx < len(candles):
-        if idx < cooldown_until_idx:
+        bar = candles[idx]
+        if unfinished_from is not None and bar.time >= unfinished_from:
             idx += 1
             continue
 
-        c = candles[idx]
-        yc = evaluate_yellow_candle(c, rules)
-        if yc is None:
-            idx += 1
-            continue
-
-        entry_price = round(yc.high, 2)
-        sl_price = round(yc.low, 2)
-        risk_pts = round(entry_price - sl_price, 2)
-        if risk_pts <= EPS:
-            idx += 1
-            continue
-        sl_pct = (risk_pts / entry_price) * 100.0
-        if sl_pct > rules.max_sl_pct + EPS:
-            idx += 1
-            continue
-        if not (rules.price_min - EPS <= entry_price <= rules.price_max + EPS):
-            idx += 1
-            continue
-        if not _price_tier_ok(entry_price, sl_price, rules):
-            idx += 1
-            continue
-
-        # Look for breakout above Yellow Candle high on subsequent candles
-        entry_idx: int | None = None
-        max_search_idx = min(len(candles) - 1, idx + max(1, rules.max_wait_candles))
-        for i in range(idx + 1, max_search_idx + 1):
-            bar = candles[i]
-            if unfinished_from is not None and bar.time >= unfinished_from:
-                continue
-            green_ok = (not rules.require_green) or (bar.close > bar.open + EPS)
-            if green_ok and bar.high > entry_price + EPS:
-                entry_idx = i
-                break
-
-        if entry_idx is None:
-            idx += 1
-            continue
-
-        entry_counter += 1
-        entry_bar = candles[entry_idx]
-        lots, qty, actual_sl_risk, purchase_value, target_price = compute_chart_sizing(
-            entry_price=entry_price,
-            sl_price=sl_price,
-            risk_budget=rules.risk_per_trade,
-            lot_size=rules.lot_size,
-            mintick=rules.mintick,
-        )
-
-        tr = Trade(
-            strike=strike,
-            side=side,
-            mode=yc.wick_side,
-            yellow_time=yc.candle_time,
-            entry_time=entry_bar.time,
-            entry=entry_price,
-            stop=sl_price,
-            target=target_price,
-            lots=lots,
-            qty=qty,
-            entry_no=entry_counter,
-            actual_sl_risk=actual_sl_risk,
-            purchase_value=purchase_value,
-            max_high=round(entry_bar.high, 2),
-            status="OPEN",
-            pnl=round((entry_bar.close - entry_price) * qty, 2),
-        )
-        _update_peak_booking(tr, entry_bar.high, risk_pts)
-
-        active_sl = sl_price
-        closed_at_idx: int | None = None
-        for j in range(entry_idx + 1, len(candles)):
-            bar = candles[j]
+        green_ok = (not rules.require_green) or (bar.close > bar.open + EPS)
+        if green_ok and bar.high > entry_price + EPS:
+            entry_counter += 1
+            tr = Trade(
+                strike=strike,
+                side=side,
+                mode=yc.wick_side,
+                yellow_time=yc.candle_time,
+                entry_time=bar.time,
+                entry=entry_price,
+                stop=sl_price,
+                target=target_price,
+                lots=lots,
+                qty=qty,
+                entry_no=entry_counter,
+                level_touches_in_day=max(1, touches_count),
+                actual_sl_risk=actual_sl_risk,
+                purchase_value=purchase_value,
+                max_high=round(bar.high, 2),
+                status="OPEN",
+                pnl=round((bar.close - entry_price) * qty, 2),
+            )
             _update_peak_booking(tr, bar.high, risk_pts)
 
-            if bar.low < active_sl - EPS:
-                tr.exit_time = bar.time
-                tr.exit_price = round(active_sl, 2)
-                tr.pnl = round((tr.exit_price - tr.entry) * tr.qty, 2)
-                tr.status = "TARGET HIT" if tr.pnl > EPS else "SL HIT"
-                closed_at_idx = j
+            active_sl = sl_price
+            closed_at_idx: int | None = None
+            for j in range(idx + 1, len(candles)):
+                fut_bar = candles[j]
+                _update_peak_booking(tr, fut_bar.high, risk_pts)
+
+                if fut_bar.low < active_sl - EPS:
+                    tr.exit_time = fut_bar.time
+                    tr.exit_price = round(active_sl, 2)
+                    tr.pnl = round((tr.exit_price - tr.entry) * tr.qty, 2)
+                    tr.status = "TARGET HIT" if tr.pnl > EPS else "SL HIT"
+                    closed_at_idx = j
+                    break
+
+                if rules.use_trailing_profit_lock and tr.qty > 0:
+                    unrealized_high_pnl = (fut_bar.high - tr.entry) * tr.qty
+                    if unrealized_high_pnl >= rules.trail_trigger_profit - EPS:
+                        locked_sl = round(tr.entry + (rules.trail_lock_profit / tr.qty), 2)
+                        if locked_sl > active_sl + EPS:
+                            active_sl = locked_sl
+                            tr.trail_locked = True
+
+            if closed_at_idx is None:
+                last_bar = candles[-1]
+                _update_peak_booking(tr, last_bar.high, risk_pts)
+                tr.exit_time = last_bar.time
+                tr.exit_price = round(last_bar.close, 2)
+                tr.pnl = round((last_bar.close - tr.entry) * tr.qty, 2)
+                if tr.max_high >= tr.target - EPS and tr.pnl > EPS:
+                    tr.status = "TARGET HIT"
+                elif tr.pnl < -EPS:
+                    tr.status = "SL HIT"
+                else:
+                    tr.status = "OPEN AT EOD" if (last_bar.time.hour >= 15 and last_bar.time.minute >= 25) else "OPEN"
+                trades.append(tr)
                 break
 
-            if rules.use_trailing_profit_lock and tr.qty > 0:
-                unrealized_high_pnl = (bar.high - tr.entry) * tr.qty
-                if unrealized_high_pnl >= rules.trail_trigger_profit - EPS:
-                    locked_sl = round(tr.entry + (rules.trail_lock_profit / tr.qty), 2)
-                    if locked_sl > active_sl + EPS:
-                        active_sl = locked_sl
-                        tr.trail_locked = True
-
-        if closed_at_idx is None:
-            last_bar = candles[-1]
-            _update_peak_booking(tr, last_bar.high, risk_pts)
-            tr.exit_time = last_bar.time
-            tr.exit_price = round(last_bar.close, 2)
-            tr.pnl = round((last_bar.close - tr.entry) * tr.qty, 2)
-            if tr.max_high >= tr.target - EPS and tr.pnl > EPS:
-                tr.status = "TARGET HIT"
-            elif tr.pnl < -EPS:
-                tr.status = "SL HIT"
-            else:
-                tr.status = "OPEN AT EOD" if (last_bar.time.hour >= 15 and last_bar.time.minute >= 25) else "OPEN"
             trades.append(tr)
-            break
+            idx = closed_at_idx + 1 + max(0, rules.cooldown_candles)
+            continue
 
-        trades.append(tr)
-        cooldown_until_idx = closed_at_idx + 1 + max(0, rules.cooldown_candles)
-        idx = cooldown_until_idx
+        idx += 1
 
+    total_entries = len(trades)
+    for t in trades:
+        t.total_entries_in_day = total_entries
     return trades
 
 
 def scan_day(strikes: dict, rules: Rules) -> list[Trade]:
-    all_trades: list[Trade] = []
+    """
+    Selects ONLY ONE fixed strike for the entire day (the earliest strike that creates
+    a valid Yellow Candle inside [price_min, price_max] and triggers an entry), then
+    returns all entry triggers and touch/booking stats for that single fixed strike.
+    """
+    best_strike_trades: list[Trade] = []
+    earliest_key: tuple | None = None
 
     for label, (side, prev_day, candles, unfinished_from) in strikes.items():
-        found = run_strike(candles, prev_day, rules, label, side, unfinished_from)
-        for t in found:
-            if rules.price_min - EPS <= t.entry <= rules.price_max + EPS:
-                all_trades.append(t)
+        if prev_day is None or not candles:
+            continue
+        yc = find_first_yellow_in_range(candles, rules)
+        if yc is None:
+            continue
+        found = run_strike(
+            candles=candles,
+            prev_day=prev_day,
+            rules=rules,
+            strike=label,
+            side=side,
+            unfinished_from=unfinished_from,
+            fixed_setup=yc,
+        )
+        if not found:
+            continue
+        cand_key = (found[0].entry_time, yc.candle_time, label)
+        if earliest_key is None or cand_key < earliest_key:
+            earliest_key = cand_key
+            best_strike_trades = found
 
-    all_trades.sort(key=lambda t: (t.entry_time, t.side, t.strike, t.entry_no))
-    return all_trades
+    return best_strike_trades
 
 
 # =============================================================================
@@ -1529,7 +1570,7 @@ def on_real_toggle():
 
 
 # =============================================================================
-# 4. ALL-ENTRIES SCANNER TABLE
+# 4. FIXED-STRIKE ENTRY DETAILS SCANNER TABLE
 # =============================================================================
 def render_full_entry_table_html(df: pd.DataFrame):
     rows = []
@@ -1550,18 +1591,18 @@ def render_full_entry_table_html(df: pd.DataFrame):
         booked_str = f"+₹{booked_prof:,.0f}" if booked_prof > 0 else "₹0"
         rows.append(
             f"<tr class='{row_cls}'>"
-            f"<td><b>{escape(str(r.get('Entry #', '')))}</b></td>"
-            f"<td><span class='chip {type_cls}'>{escape(opt_type)}</span></td>"
             f"<td><b>{escape(str(r.get('Strike', '')))}</b></td>"
+            f"<td><span class='chip {type_cls}'>{escape(opt_type)}</span></td>"
+            f"<td>{escape(str(r.get('YC Time', '')))}</td>"
             f"<td><b>₹{float(r.get('Entry', 0)):,.2f}</b></td>"
             f"<td>₹{float(r.get('SL', 0)):,.2f}</td>"
             f"<td>₹{float(r.get('Target', 0)):,.2f}</td>"
+            f"<td><b>{int(r.get('Touches', 0))}</b></td>"
+            f"<td><b>{escape(str(r.get('Entries', '')))}</b></td>"
             f"<td>{escape(str(r.get('Exit', '-')))}</td>"
             f"<td>₹{float(r.get('Peak', 0)):,.2f}</td>"
             f"<td>{int(r.get('Lots', 0))}</td>"
             f"<td><b>{int(r.get('Qty', 0))}</b></td>"
-            f"<td>₹{float(r.get('SL Risk', 0)):,.0f}</td>"
-            f"<td>₹{float(r.get('Buy Val', 0)):,.0f}</td>"
             f"<td><span class='chip {res_cls}'>{escape(result_txt)}</span></td>"
             f"<td class='pnl-pos'>{booked_str}</td>"
             f"<td class='{pnl_cls}'>{pnl_str}</td>"
@@ -1569,8 +1610,8 @@ def render_full_entry_table_html(df: pd.DataFrame):
         )
     st.markdown(
         "<div class='lq-table-wrap'><table class='lq-table'><thead><tr>"
-        "<th>Entry #</th><th>Side</th><th>Strike</th><th>Entry</th><th>SL</th><th>Target</th>"
-        "<th>Exit</th><th>Peak</th><th>Lots</th><th>Qty</th><th>SL Risk</th><th>Buy Val</th>"
+        "<th>Strike</th><th>Side</th><th>YC Time</th><th>Entry</th><th>SL</th><th>Target</th>"
+        "<th>Touches</th><th>Entries</th><th>Exit</th><th>Peak</th><th>Lots</th><th>Qty</th>"
         "<th>Booked / SL</th><th>Booked Profit</th><th>P&amp;L</th>"
         "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>",
         unsafe_allow_html=True,
@@ -1678,7 +1719,7 @@ with st.sidebar:
         on_scan_param_change()
 
     with st.expander("🎯 Price Range & TrueIP Proxy", expanded=(nav_choice == "Scanner & Proxy")):
-        price_min = st.number_input("Min option price (₹)", value=120, step=5)
+        price_min = st.number_input("Min option price (₹)", value=125, step=5)
         price_max = st.number_input("Max option price (₹)", value=150, step=5)
         each_side = st.slider("Strikes searched each side", 6, 20, 12, on_change=on_scan_param_change)
         proxy_in = st.text_input(
@@ -1740,7 +1781,7 @@ with st.sidebar:
             <path d="M0,42 C85,22 175,58 280,30 L280,56 L0,56 Z" fill="#38BDF8" fill-opacity="0.55"/>
           </svg>
         </div>
-        <div class="lq-sb-ver">v3.0.2 &nbsp;|&nbsp; Yellow Candle Terminal</div>
+        <div class="lq-sb-ver">v3.0.3 &nbsp;|&nbsp; Yellow Candle Terminal</div>
         """,
         unsafe_allow_html=True,
     )
@@ -1804,7 +1845,7 @@ st.markdown(
     <div class="lq-header">
         <div>
             <p class="lq-title">YELLOW CANDLE SCANNER 🟡</p>
-            <p class="lq-subtitle">EVERY YELLOW HIGH BREAKOUT • CE &amp; PE ENTRIES • TARGET BOOKED &amp; SL HIT</p>
+            <p class="lq-subtitle">1 FIXED STRIKE / DAY • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • TOUCHES, ENTRIES &amp; BOOKED / SL</p>
         </div>
         <div class="lq-badges-row">
             <span class="lq-pill {mode_color}">{mode_label}</span>
@@ -1824,12 +1865,14 @@ def render_status_bar():
     total_pnl = float(st.session_state.get("single_source_pnl", 0.0))
     total_booked_prof = float(st.session_state.get("total_booked_profit", 0.0))
     entries_cnt = int(st.session_state.get("entries_count", 0))
+    touches_cnt = int(st.session_state.get("touches_count", 0))
     booked_cnt = int(st.session_state.get("booked_count", 0))
     sl_cnt = int(st.session_state.get("sl_hit_count", 0))
     pnl_pill_cls = "green" if total_pnl >= 0 else "pink"
     st.markdown(
         f'<div class="lq-subbar">'
         f'<span class="lq-pill blue">🕒 IST: {now:%H:%M:%S}</span>'
+        f'<span class="lq-pill blue">👆 TOUCHES: {touches_cnt}</span>'
         f'<span class="lq-pill blue">⚡ ENTRIES: {entries_cnt}</span>'
         f'<span class="lq-pill green">✓ BOOKED: {booked_cnt}</span>'
         f'<span class="lq-pill green">💰 BOOKED PROFIT: +₹{total_booked_prof:,.0f}</span>'
@@ -1861,7 +1904,7 @@ if active_mode == "REAL":
 
 
 # =============================================================================
-# 7. ALL-ENTRIES SCANNER VIEW
+# 7. FIXED-STRIKE SCANNER VIEW
 # =============================================================================
 @st.fragment(run_every=refresh_interval())
 def render_scanner():
@@ -1889,7 +1932,7 @@ def render_scanner():
             st.error(failed[2] + " Retrying shortly.")
             return
         try:
-            with st.spinner("Scanning CE & PE strikes..."):
+            with st.spinner("Scanning fixed strike for the day..."):
                 drop_feed()
                 feed = DayFeed(DhanData(dhan_client_id, dhan_access_token), index_choice, scan_date, each_side, expiry_choice)
                 feed.load(load_contracts(index_choice))
@@ -1958,12 +2001,15 @@ def render_scanner():
         rows.append(t.full_entry_row(live_ltp=ltp))
 
     df_scan = pd.DataFrame(rows)
+    fixed_strike_name = day_trades[0].strike if day_trades else "NONE"
+    touches_cnt = day_trades[0].level_touches_in_day if day_trades else 0
     entries_cnt = len(day_trades)
     booked_cnt = sum(1 for t in day_trades if t.booked_label == "TARGET BOOKED")
     sl_cnt = sum(1 for t in day_trades if t.booked_label == "SL HIT")
     total_booked_prof = float(df_scan["Booked Profit"].sum()) if not df_scan.empty else 0.0
     total_pnl = float(df_scan["P&L"].sum()) if not df_scan.empty else 0.0
 
+    st.session_state["touches_count"] = touches_cnt
     st.session_state["entries_count"] = entries_cnt
     st.session_state["booked_count"] = booked_cnt
     st.session_state["sl_hit_count"] = sl_cnt
@@ -1975,8 +2021,8 @@ def render_scanner():
     with hdr_col:
         st.markdown(
             f'<div class="lq-log-top">'
-            f'<span class="lq-log-title">ALL YELLOW CANDLE ENTRIES • {escape(index_choice)} • {scan_date:%d %b %Y}</span>'
-            f'<span class="lq-log-meta">Entries: {entries_cnt} &nbsp;|&nbsp; Booked: {booked_cnt} &nbsp;|&nbsp; SL Hit: {sl_cnt} &nbsp;|&nbsp; Booked Profit: +₹{total_booked_prof:,.0f} &nbsp;|&nbsp; Tick: {last_tick:%H:%M:%S}</span>'
+            f'<span class="lq-log-title">FIXED STRIKE: {escape(fixed_strike_name)} • {escape(index_choice)} • {scan_date:%d %b %Y} (₹{price_min:.0f}–₹{price_max:.0f})</span>'
+            f'<span class="lq-log-meta">Touches: {touches_cnt} &nbsp;|&nbsp; Entries: {entries_cnt} &nbsp;|&nbsp; Booked: {booked_cnt} &nbsp;|&nbsp; SL Hit: {sl_cnt} &nbsp;|&nbsp; Booked Profit: +₹{total_booked_prof:,.0f} &nbsp;|&nbsp; Tick: {last_tick:%H:%M:%S}</span>'
             f'</div>',
             unsafe_allow_html=True,
         )
@@ -1986,7 +2032,7 @@ def render_scanner():
             st.rerun()
 
     if df_scan.empty:
-        st.info("No CE or PE Yellow Candle breakout setup yet.")
+        st.info(f"No strike formed a valid Yellow Candle inside ₹{price_min:.0f}–₹{price_max:.0f} with an entry on {scan_date:%d %b %Y}.")
     else:
         render_full_entry_table_html(df_scan)
     st.markdown("</div>", unsafe_allow_html=True)
@@ -2028,7 +2074,7 @@ def render_scanner():
             if st.session_state.get("dw_rows"):
                 st.dataframe(pd.DataFrame(st.session_state["dw_rows"]), hide_index=True, width="stretch")
             elif run_dw:
-                st.info("No CE or PE entries found in the selected date range.")
+                st.info("No entries found in the selected date range.")
 
     if active_mode == "REAL":
         book = order_book(dhan_client_id, dhan_access_token)
