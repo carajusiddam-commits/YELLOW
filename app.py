@@ -45,6 +45,7 @@ MAX_PE_PER_DAY = 20
 MAX_TRADES_PER_DAY = 40
 DEFAULT_MAX_ENTRY_AMOUNT = 10000.0
 DEFAULT_TARGET_AMOUNT = 10000.0
+DEFAULT_MAX_PROFIT_AMOUNT = 10000.0
 DEFAULT_TRAIL_TRIGGER_PROFIT = 5000.0
 DEFAULT_TRAIL_LOCK_PROFIT = 3500.0
 DEFAULT_FAST_SL_PROFIT_GATE = 1000.0
@@ -643,7 +644,7 @@ st.markdown(
 )
 
 # =============================================================================
-# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Max ₹10k Entry, Fixed ₹10k Target)
+# 1. PINE YELLOW CANDLE STRATEGY ENGINE (Max ₹10k Entry, Max Profit ₹10k Only)
 # =============================================================================
 EPS = 1e-9
 
@@ -662,6 +663,7 @@ class Rules:
     risk_per_trade: float = 2500.0
     max_entry_amount: float = DEFAULT_MAX_ENTRY_AMOUNT
     target_amount: float = DEFAULT_TARGET_AMOUNT
+    max_profit_amount: float = DEFAULT_MAX_PROFIT_AMOUNT
     price_min: float = 125.0
     price_max: float = 150.0
     max_yellow_range_pct: float = 10.0
@@ -682,6 +684,16 @@ class Rules:
     max_sl_pts_200_to_400: float = 20.0
     skip_entry_above_400: bool = True
     mintick: float = 0.05
+
+
+def get_max_profit_cap(rules: Rules) -> float:
+    return round(float(getattr(rules, "max_profit_amount", getattr(rules, "target_amount", DEFAULT_MAX_PROFIT_AMOUNT))), 2)
+
+
+def _cap_profit_val(val: float, max_profit: float) -> float:
+    if val > max_profit:
+        return round(max_profit, 2)
+    return round(val, 2)
 
 
 @dataclass
@@ -713,6 +725,7 @@ class Trade:
     highest_hit_r: int = 0
     actual_sl_risk: float = 0.0
     purchase_value: float = 0.0
+    max_profit_cap: float = DEFAULT_MAX_PROFIT_AMOUNT
     status: str = "OPEN"
     exit_price: float | None = None
     exit_time: datetime | None = None
@@ -733,7 +746,7 @@ class Trade:
     @property
     def booked_profit_amount(self) -> float:
         if self.booked_label == "TARGET BOOKED":
-            return round(max(0.0, self.max_booked_profit), 2)
+            return round(min(self.max_profit_cap, max(0.0, self.max_booked_profit)), 2)
         return 0.0
 
     @property
@@ -746,6 +759,8 @@ class Trade:
         display_pnl = self.pnl
         if self.status == "OPEN" and live_ltp is not None and live_ltp > 0 and not self.trail_locked:
             display_pnl = round((live_ltp - self.entry) * self.qty, 2)
+        if display_pnl > self.max_profit_cap:
+            display_pnl = round(self.max_profit_cap, 2)
         r_tag = f" ({self.highest_hit_r}R)" if self.highest_hit_r >= 2 else ""
         entry_time_str = f"{self.entry_time:%H:%M}" if self.entry_no > 0 else "-"
         exit_time_str = f"{self.exit_time:%H:%M}" if (self.entry_no > 0 and self.exit_time is not None) else "-"
@@ -878,19 +893,22 @@ def run_strike(
     if risk_pts <= EPS:
         return []
 
+    max_profit_cap = get_max_profit_cap(rules)
+    effective_target_amt = round(min(float(getattr(rules, "target_amount", DEFAULT_TARGET_AMOUNT)), max_profit_cap), 2)
+
     lots, qty, actual_sl_risk, purchase_value, fixed_target_price = compute_pine_yc_sizing(
         entry_price=entry_price,
         sl_price=sl_price,
         risk_budget=rules.risk_per_trade,
         lot_size=rules.lot_size,
         max_entry_amount=float(getattr(rules, "max_entry_amount", DEFAULT_MAX_ENTRY_AMOUNT)),
-        target_amount=float(getattr(rules, "target_amount", DEFAULT_TARGET_AMOUNT)),
+        target_amount=effective_target_amt,
         mintick=rules.mintick,
     )
 
-    fixed_target_amt = round(float(getattr(rules, "target_amount", DEFAULT_TARGET_AMOUNT)), 2)
+    fixed_target_amt = effective_target_amt
     trail_trigger_amt = float(getattr(rules, "trail_trigger_profit", DEFAULT_TRAIL_TRIGGER_PROFIT))
-    trail_lock_amt = float(getattr(rules, "trail_lock_profit", DEFAULT_TRAIL_LOCK_PROFIT))
+    trail_lock_amt = min(max_profit_cap, float(getattr(rules, "trail_lock_profit", DEFAULT_TRAIL_LOCK_PROFIT)))
     trail_sl_price = round(entry_price + (trail_lock_amt / max(1, qty)), 2)
 
     eval_bars = [
@@ -938,9 +956,10 @@ def run_strike(
                     level_touches_in_day=max(1, touches_count),
                     actual_sl_risk=actual_sl_risk,
                     purchase_value=purchase_value,
+                    max_profit_cap=max_profit_cap,
                     max_high=round(bar.high, 2),
                     status="OPEN",
-                    pnl=round(min(fixed_target_amt, (bar.close - entry_price) * qty), 2),
+                    pnl=_cap_profit_val(min(fixed_target_amt, (bar.close - entry_price) * qty), max_profit_cap),
                 )
                 trades.append(current_trade)
 
@@ -953,13 +972,16 @@ def run_strike(
                 current_trade.trail_locked = True
                 active_sl = trail_sl_price
                 current_trade.stop = active_sl
-                current_trade.max_booked_profit = round(max(current_trade.max_booked_profit, trail_lock_amt), 2)
+                current_trade.max_booked_profit = _cap_profit_val(max(current_trade.max_booked_profit, trail_lock_amt), max_profit_cap)
 
             if bar.high >= fixed_target_price - EPS:
-                booked_cap = round(min(fixed_target_amt, max(trail_lock_amt if current_trade.trail_locked else 0.0, (fixed_target_price - entry_price) * qty)), 2)
+                booked_cap = _cap_profit_val(
+                    min(fixed_target_amt, max(trail_lock_amt if current_trade.trail_locked else 0.0, (fixed_target_price - entry_price) * qty)),
+                    max_profit_cap,
+                )
                 current_trade.exit_time = bar.time
                 current_trade.exit_price = fixed_target_price
-                current_trade.max_booked_profit = max(current_trade.max_booked_profit, booked_cap)
+                current_trade.max_booked_profit = _cap_profit_val(max(current_trade.max_booked_profit, booked_cap), max_profit_cap)
                 current_trade.pnl = current_trade.max_booked_profit
                 current_trade.status = "TARGET HIT"
                 current_trade.highest_r_label = "TARGET"
@@ -972,8 +994,8 @@ def run_strike(
                 current_trade.exit_time = bar.time
                 current_trade.exit_price = round(active_sl, 2)
                 if current_trade.trail_locked:
-                    locked_prof = round(trail_lock_amt, 2)
-                    current_trade.max_booked_profit = max(current_trade.max_booked_profit, locked_prof)
+                    locked_prof = _cap_profit_val(trail_lock_amt, max_profit_cap)
+                    current_trade.max_booked_profit = _cap_profit_val(max(current_trade.max_booked_profit, locked_prof), max_profit_cap)
                     current_trade.pnl = locked_prof
                     current_trade.status = "TRAIL LOCK HIT"
                 else:
@@ -985,25 +1007,25 @@ def run_strike(
                 current_trade = None
             else:
                 raw_pnl = (bar.close - entry_price) * qty
-                capped_pnl = min(fixed_target_amt, raw_pnl)
+                capped_pnl = _cap_profit_val(min(fixed_target_amt, raw_pnl), max_profit_cap)
                 if current_trade.trail_locked:
-                    current_trade.pnl = round(max(trail_lock_amt, capped_pnl), 2)
+                    current_trade.pnl = _cap_profit_val(max(trail_lock_amt, capped_pnl), max_profit_cap)
                 else:
-                    current_trade.pnl = round(capped_pnl, 2)
+                    current_trade.pnl = capped_pnl
 
     if trade_open and current_trade is not None and eval_bars:
         last_bar = eval_bars[-1]
         current_trade.exit_time = last_bar.time
         current_trade.exit_price = round(last_bar.close, 2)
         raw_pnl = (last_bar.close - entry_price) * qty
-        capped_pnl = min(fixed_target_amt, raw_pnl)
+        capped_pnl = _cap_profit_val(min(fixed_target_amt, raw_pnl), max_profit_cap)
         if current_trade.trail_locked:
-            locked_prof = round(max(trail_lock_amt, capped_pnl), 2)
-            current_trade.max_booked_profit = max(current_trade.max_booked_profit, trail_lock_amt)
+            locked_prof = _cap_profit_val(max(trail_lock_amt, capped_pnl), max_profit_cap)
+            current_trade.max_booked_profit = _cap_profit_val(max(current_trade.max_booked_profit, trail_lock_amt), max_profit_cap)
             current_trade.pnl = locked_prof
             current_trade.status = "TARGET HIT"
         else:
-            current_trade.pnl = round(capped_pnl, 2)
+            current_trade.pnl = capped_pnl
             current_trade.status = (
                 "OPEN AT EOD"
                 if (last_bar.time.hour >= 15 and last_bar.time.minute >= 25)
@@ -1855,6 +1877,7 @@ with st.sidebar:
         risk_per_trade = st.number_input("Risk Budget Per Trade (₹)", value=2500, step=500)
         max_entry_amount = st.number_input("Max Entry Value Per Trade (₹)", min_value=500.0, value=DEFAULT_MAX_ENTRY_AMOUNT, step=500.0)
         target_amount = st.number_input("Fixed Target Profit (₹)", min_value=500.0, value=DEFAULT_TARGET_AMOUNT, step=500.0)
+        max_profit_amount = st.number_input("Max Profit Cap (₹)", min_value=500.0, value=DEFAULT_MAX_PROFIT_AMOUNT, step=500.0)
         use_touch_fall_fast_sl = st.checkbox("Touch & Fall-Down Fast SL", value=True)
         fast_sl_profit_gate = st.number_input("Fast SL Profit Gate (₹)", min_value=100.0, value=DEFAULT_FAST_SL_PROFIT_GATE, step=250.0)
         fast_sl_max_loss = st.number_input("Fast SL Loss Cap (₹)", min_value=100.0, value=DEFAULT_FAST_SL_MAX_LOSS, step=250.0)
@@ -1899,6 +1922,7 @@ rule_values = dict(
     risk_per_trade=float(risk_per_trade),
     max_entry_amount=float(max_entry_amount),
     target_amount=float(target_amount),
+    max_profit_amount=float(max_profit_amount),
     price_min=float(price_min),
     price_max=float(price_max),
     max_yellow_range_pct=float(max_yellow_range_pct),
@@ -1955,7 +1979,7 @@ st.markdown(
     <div class="lq-header">
         <div>
             <p class="lq-title">YELLOW CANDLE SCANNER 🟡</p>
-            <p class="lq-subtitle">DAILY CE + PE FIXED STRIKES • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • MAX ₹{max_entry_amount:,.0f} ENTRY • TARGET ₹{target_amount:,.0f}</p>
+            <p class="lq-subtitle">DAILY CE + PE FIXED STRIKES • RANGE ₹{price_min:.0f}–₹{price_max:.0f} • MAX ₹{max_entry_amount:,.0f} ENTRY • MAX PROFIT ₹{max_profit_amount:,.0f}</p>
         </div>
         <div class="lq-badges-row">
             <span class="lq-pill {mode_color}">{mode_label}</span>
